@@ -46,7 +46,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from check_pack import BANNED_RE, BUILDER, gather, sheet_rows  # noqa: E402
-from check_tools import PERIOD, Checks, anchors_for, report, reseed  # noqa: E402
+from check_tools import PERIOD, Checks, anchors_for, read_as_checks, report, reseed  # noqa: E402
 from mcp import Client  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 from pptx import Presentation  # noqa: E402
@@ -944,7 +944,7 @@ async def run_seed(seed: int, anchors: dict[str, Any], checks: Checks, workdir: 
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, action="append", help="Repeatable. Every fixture seed when omitted.")
-    ap.add_argument("--dsn", default=db.DEFAULT_DSN)
+    ap.add_argument("--dsn", default=db.DEFAULT_DSN, help="Owner DSN, for reseeding. Reads use BIZDATA_READ_DSN.")
     ap.add_argument("--no-reseed", action="store_true", help="Use the database as it stands.")
     ap.add_argument("--verbose", "-v", action="store_true", help="Print passing assertions too.")
     ap.add_argument("--keep", type=Path, help="Write the packs, workbooks and decks here and leave them.")
@@ -960,7 +960,7 @@ async def main() -> int:
     if args.backend == "aws" and not args.no_reseed:
         ap.error("--backend aws expects --no-reseed and a single --seed matching what Aurora holds")
 
-    db._backend = db.get_backend(args.backend, args.dsn)
+    read_as_checks(args.backend)
 
     workdir = args.keep or Path(tempfile.mkdtemp(prefix="bizdata-format-"))
     workdir.mkdir(parents=True, exist_ok=True)

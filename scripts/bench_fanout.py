@@ -55,7 +55,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from check_pack import BUILDER, compare_workbooks, gather  # noqa: E402
-from check_tools import PERIOD, Checks, anchors_for, report, reseed  # noqa: E402
+from check_tools import PERIOD, Checks, anchors_for, read_as_checks, report, reseed  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from server import db, toollog  # noqa: E402
@@ -316,7 +316,7 @@ def assert_all(seed: int, sequential: list[Run], parallel: list[Run], seq_median
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--dsn", default=db.DEFAULT_DSN)
+    ap.add_argument("--dsn", default=db.DEFAULT_DSN, help="Owner DSN, for reseeding. Reads use BIZDATA_READ_DSN.")
     ap.add_argument("--no-reseed", action="store_true", help="Use the database as it stands.")
     ap.add_argument("--verbose", "-v", action="store_true", help="Print passing assertions too.")
     ap.add_argument("--keep", type=Path, help="Write the packs and workbooks here and leave them.")
@@ -337,7 +337,7 @@ async def main() -> int:
     if args.concurrency < 2:
         ap.error("--concurrency below 2 is not a fan-out")
 
-    db._backend = db.get_backend(args.backend, args.dsn)
+    read_as_checks(args.backend)
 
     if args.backend == "aws":
         from warm import warm_database
