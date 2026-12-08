@@ -1,0 +1,9 @@
+# What the test suite needs on top of the runtime. Kept out of requirements.txt, which
+# feeds the Lambda's sibling file and Ceval's virtualenv, neither of which runs tests.
+#
+# No async plugin: the tests drive Client(mcp) with asyncio.run inside plain functions,
+# the way the scripts/check_*.py harnesses do, so nothing here needs one.
+
+-r requirements.txt
+
+pytest==9.2.0
