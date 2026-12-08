@@ -37,7 +37,7 @@ import sys
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from server import auth, build_info, oauth_metadata, reqlog, toollog
+from server import auth, build_info, caller, oauth_metadata, reqlog, toollog
 from server.tools import TOOLS
 
 INSTRUCTIONS = """
@@ -94,6 +94,7 @@ if auth.enabled():
         # rejection comes back with the status and WWW-Authenticate header a client expects.
         required_scopes=list(cognito.scopes) or None,
     )
+    caller.warn_if_dev_principal_ignored()
 
 
 mcp = MCPServer(
