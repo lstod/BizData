@@ -90,12 +90,14 @@ Forty thousand time entries is the number that matters. It is unarguably too man
 
 The database URL defaults to the compose one. Override it with `BIZDATA_DSN`, or pass
 `--dsn`. `scripts/seed.py` drops and recreates every table unless you pass
-`--no-schema`.
+`--no-schema`. That URL is the owner, and it is for seeding only: the server reads through a
+different one, below.
 
 ## Checking the data
 
 ```bash
 export BIZDATA_DSN='postgresql://bizdata:bizdata@localhost:5433/bizdata'
+export PGOPTIONS='-c app.person_id=-2'   # the owner has no caller, so coverage and DSO come back empty without it
 
 psql "$BIZDATA_DSN" -f db/checks/mess_cases.sql   # eight rows, every count non-zero
 psql "$BIZDATA_DSN" -f db/checks/checksums.sql    # row counts and content hashes
@@ -105,6 +107,34 @@ psql "$BIZDATA_DSN" -f db/checks/health_v1.sql    # seven rows, every ok true
 Those three assert things about the data. To assert them across every reserved seed at once,
 `scripts/sweep.sh /tmp/out` reseeds each in turn and writes one file per seed.
 
+## Who the server reads as
+
+Every read is scoped to the caller's engagements by row-level security, and with no caller the
+answer is nothing. [SECURITY.md](SECURITY.md) has the design and the gaps it leaves. Two settings
+decide what a local run sees:
+
+- **`BIZDATA_READ_DSN`** is what the server reads through. It defaults to
+  `postgresql://mcp_readonly:mcp_readonly@localhost:5433/bizdata`, a role `seed.py` creates. The
+  server refuses to read as a superuser, so pointing it at the owner DSN fails loudly rather than
+  showing the firm. `BIZDATA_DSN` stays the owner and is only for seeding.
+- **`BIZDATA_DEV_PRINCIPAL`** is who the caller is when auth is off. Use `person-<id>` for one
+  person, or `bizdata-checks` or `ceval-reviewer` for the two service principals that see every
+  engagement. Unset, the server sees nothing, so `uvicorn server.app:app` with no principal
+  answers every call with empty rows. With auth on it is ignored, and the caller comes from the
+  token.
+
+The `scripts/check_*.py` harnesses run as `bizdata-checks` unless the variable is already set. They
+read through the read DSN and reseed through `--dsn`.
+
+The scoping has its own test suite. It needs the local Postgres on 5433, and reseeds it with seed 42
+as the owner before it starts:
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest                          # the fast suite
+.venv/bin/python -m pytest -m "slow or not slow"    # plus the 17-seed identity test, minutes
+```
+
 ## Running the MCP server
 
 ```bash
@@ -112,12 +142,13 @@ Those three assert things about the data. To assert them across every reserved s
 ```
 
 Four read tools, one endpoint, no session state. Every call prints one JSON line to stdout — the
-tool call log, seven fields, which is what project #2 reads and what makes "the client says the
-number is wrong" a question with an answer.
+tool call log, seven fields plus the caller it resolved to, which is what project #2 reads and what
+makes "the client says the number is wrong" a question with an answer.
 
 ```
 {"run_id":"pack-2026-08","tool":"get_engagement_burn","arguments":{...},
- "total_count":1,"returned_count":1,"latency_ms":74.2,"scoring_model_version":"v1.0"}
+ "total_count":1,"returned_count":1,"latency_ms":74.2,"scoring_model_version":"v1.0",
+ "caller_person_id":-2,"caller_kind":"service"}
 ```
 
 | Tool | Answers |
@@ -460,6 +491,9 @@ which is where you would look. It would fail intermittently.
 ```
 db/
   schema.sql              six tables
+  access.sql              engagement_access and principal_map: who may see which engagement
+  rls.sql                 forced row-level security on seven tables, failing closed
+  definer.sql             firm-wide coverage counts and client payment timing, as definer functions
   seeds/                  the scoring model: weights, bands, active version
   views/                  coverage, burn, financials, health -- each reads the one above
   sql/                    one query per tool, :name placeholders, Data API form
@@ -468,7 +502,8 @@ server/
   app.py                  the MCP server; uvicorn server.app:app
   db.py                   local Postgres, or the RDS Data API
   auth.py                 Cognito token verification, ~60 lines
-  toollog.py              one JSON line per call, seven fields
+  caller.py               who is asking: the token's sub, or BIZDATA_DEV_PRINCIPAL with auth off
+  toollog.py              one JSON line per call, seven fields and the caller
   archive.py              a directory, or the S3 bucket the runs land in
   runlog.py               an in-process buffer, or CloudWatch Logs
   tools/                  the four read tools, plus get_run_ledger and publish_pack
@@ -507,6 +542,7 @@ scripts/
   sweep.sh                the SQL checks across every reserved seed
   package_skill.sh        zip one Skill for upload, without the macOS cruft
   package_plugin.sh       zip the whole plugin, for the upload install path
+tests/                    the scoping suite: pytest, against local Postgres
 docker-compose.yml        local Postgres for steps 1 to 4
 ```
 
