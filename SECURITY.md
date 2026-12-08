@@ -108,9 +108,10 @@ They have negative person ids and no `people` row.
   its owner's. The option is set inside each `create or replace view`, so `seed.py --views-only`
   cannot strip it.
 - **The server refuses to read as a superuser or a BYPASSRLS role.** Locally it connects as
-  `mcp_readonly` through `BIZDATA_READ_DSN`. On first connect it checks the role and raises if
-  either attribute is set, because either one skips every policy. A misconfigured DSN fails loudly
-  instead of returning the firm.
+  `mcp_readonly` through `BIZDATA_READ_DSN`. Either attribute skips every policy, so on both
+  backends the caller statement that opens every query also reports the role's attributes, and
+  the query is refused before its SQL is sent. Locally the role is checked on first connect as
+  well. A misconfigured DSN or secret fails loudly instead of returning the firm.
 - **`publish_pack` and `get_run_ledger` are firm-level.** They fingerprint and archive the whole
   period, and a partner's digest of their own slice would be recorded as the firm's. Both refuse
   any caller that is not a service principal, and the refusal is logged.
@@ -183,6 +184,13 @@ credential sits in Secrets Manager, readable only by the Lambda's role. `princip
 with no caller, because it has to be in order to resolve one, so the list of subjects and person
 ids is not secret from that role either.
 
+**Service principals share the token subjects' namespace.** `bizdata-checks` and `ceval-reviewer`
+sit in `principal_map` beside token subjects, so a token whose `sub` were literally
+`bizdata-checks` would resolve firm-wide. Cognito subs are UUIDs, so the risk is low. A real
+deployment should still keep service principals out of the token path, for example by refusing
+`kind = 'service'` when the caller came from a token, or by giving service names a prefix no
+issuer can mint.
+
 **Some figures cross engagement lines on purpose.** A per-engagement figure must not depend on who
 asks. Two inputs are cross-engagement by definition:
 
@@ -235,6 +243,9 @@ the `bizdata-checks` service principal, and anyone running `db/checks/` by hand 
 - On the aws backend, `seed.py` grants `scope_definer` to the master role and `CREATE` on `public`
   to `scope_definer`. Neither has run.
 - An Aurora master without BYPASSRLS would read zero rows through the owner-DSN reads.
+- `scripts/demo_late_entries.py --backend aws` reads and inserts as the Aurora master. Under
+  FORCE row-level security with no owner policy, a master without BYPASSRLS would get zero rows
+  and denied inserts. This is untested.
 
 **Retention and residency are set but not designed.** Both CloudWatch log groups are at 30-day
 retention and the archive bucket carries a lifecycle rule; neither has been reconciled against any
