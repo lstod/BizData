@@ -36,6 +36,8 @@ TABLE_ORDER = (
 
 
 class Writer(Protocol):
+    name: str
+
     def apply_sql(self, sql: str) -> None: ...
 
     def query(self, sql: str) -> list[dict]: ...
@@ -52,6 +54,8 @@ class LocalWriter:
     slow enough to discourage re-running the seed, and re-running the seed is the whole
     point of a deterministic generator.
     """
+
+    name = "local"
 
     def __init__(self, dsn: str | None = None) -> None:
         import psycopg  # imported here so the aws path never needs it installed
@@ -121,6 +125,8 @@ class AwsWriter:
     # is seconds, and 160 at the smaller one is still fine, so there is no reason to pay
     # the smaller size on every run for a limit that may never be hit.
     CHUNK_SIZES = (1000, 250, 50)
+
+    name = "aws"
 
     def __init__(self, dsn: str | None = None) -> None:
         from server.dataapi import DataApi
