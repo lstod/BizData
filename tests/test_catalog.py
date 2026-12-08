@@ -248,7 +248,7 @@ def test_definer_functions(owner_conn, ro_conn):
         assert secdef is True, fn
         assert owner == "scope_definer", fn
         assert (rolsuper, bypass, login) == (False, False, False), fn
-        assert "search_path=public" in (config or []), fn
+        assert "search_path=public, pg_temp" in (config or []), fn
         assert public_exec is False, f"{fn} is executable by PUBLIC"
         assert ro_exec is True, f"{fn} is not executable by mcp_readonly"
 

@@ -25,6 +25,11 @@
 -- Both fail closed in their own body when app.person_id is unset or empty, rather than
 -- relying on the view in front of them: anyone holding EXECUTE could call them directly.
 --
+-- search_path is pinned to public with pg_temp named last. Left implicit, pg_temp is
+-- searched first, and a caller who could create a temporary table called time_entries
+-- would have a definer function read it instead. Naming it last closes that whatever
+-- TEMP privilege a future role holds.
+--
 -- Bodies are single-quoted strings, quotes doubled, because server/db.py's splitter feeds
 -- this file to the Data API and does not parse `$$`. No comments inside the bodies: they
 -- would sit inside the string, and an apostrophe would end it.
@@ -49,7 +54,7 @@ returns table (
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as '
 with bounds as (
     select min(entry_date) as first_day, max(entry_date) as last_day
@@ -117,7 +122,7 @@ returns table (
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as '
 select
     e.client_id,
