@@ -37,6 +37,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 # would also point the backend at Aurora. Neither belongs in a local test run.
 for _name in ("BIZDATA_AUTH", "BIZDATA_DB_BACKEND", "BIZDATA_DEV_PRINCIPAL"):
     os.environ.pop(_name, None)
+# libpq reads PGOPTIONS on every connect, so an exported `-c app.person_id=...` would hand every
+# mcp_readonly session a caller and the no-caller tests would pass against the wrong thing.
+os.environ.pop("PGOPTIONS", None)
 
 import psycopg  # noqa: E402
 from mcp import Client  # noqa: E402

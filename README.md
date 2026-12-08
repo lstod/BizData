@@ -97,12 +97,16 @@ different one, below.
 
 ```bash
 export BIZDATA_DSN='postgresql://bizdata:bizdata@localhost:5433/bizdata'
-export PGOPTIONS='-c app.person_id=-2'   # the owner has no caller, so coverage and DSO come back empty without it
 
-psql "$BIZDATA_DSN" -f db/checks/mess_cases.sql   # eight rows, every count non-zero
-psql "$BIZDATA_DSN" -f db/checks/checksums.sql    # row counts and content hashes
-psql "$BIZDATA_DSN" -f db/checks/health_v1.sql    # seven rows, every ok true
+PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/mess_cases.sql   # eight rows, every count non-zero
+PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/checksums.sql    # row counts and content hashes
+PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/health_v1.sql    # seven rows, every ok true
 ```
+
+`PGOPTIONS` gives the owner a caller, the `bizdata-checks` service principal. Without one, the
+fail-closed definer functions return no coverage weeks and no DSO. Set it per command as above and
+never export it: every libpq connection in the shell would inherit it, including the server's and
+the tests' `mcp_readonly` sessions, and a no-caller check would quietly have a caller.
 
 Those three assert things about the data. To assert them across every reserved seed at once,
 `scripts/sweep.sh /tmp/out` reseeds each in turn and writes one file per seed.
