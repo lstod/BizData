@@ -258,6 +258,52 @@ class DataApi:
         )
         return records(response)
 
+    # A transaction is the only way two statements share a session on the Data API, and the
+    # read path needs exactly that: the caller's set_config and the query it scopes. These
+    # go through the same retry as everything else, so a cluster resuming under begin is
+    # waited for rather than reported.
+
+    def begin(self) -> str:
+        response = self._call(
+            "begin_transaction",
+            resourceArn=self.cluster_arn,
+            secretArn=self.secret_arn,
+            database=self.database,
+        )
+        return str(response["transactionId"])
+
+    def execute_in(
+        self, transaction_id: str, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """``query``, inside a transaction ``begin`` opened."""
+        response = self._call(
+            "execute_statement",
+            resourceArn=self.cluster_arn,
+            secretArn=self.secret_arn,
+            database=self.database,
+            sql=sql,
+            parameters=parameters(params or {}),
+            includeResultMetadata=True,
+            transactionId=transaction_id,
+        )
+        return records(response)
+
+    def commit(self, transaction_id: str) -> None:
+        self._call(
+            "commit_transaction",
+            resourceArn=self.cluster_arn,
+            secretArn=self.secret_arn,
+            transactionId=transaction_id,
+        )
+
+    def rollback(self, transaction_id: str) -> None:
+        self._call(
+            "rollback_transaction",
+            resourceArn=self.cluster_arn,
+            secretArn=self.secret_arn,
+            transactionId=transaction_id,
+        )
+
     def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
         """Run one statement, returning rows affected. For DDL and single-row DML."""
         response = self._call(

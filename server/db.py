@@ -17,20 +17,51 @@ A ``:name`` pattern applied to this repository's SQL eats the second half of eve
 ``::date`` cast, and there are colons inside the comments and string literals too. The
 scanner below skips casts, line comments, block comments, quoted literals and quoted
 identifiers, which is the whole grammar these files use.
+
+**Scoping.** Every query runs in a transaction of its own that first sets ``app.person_id``
+with ``set_config(..., true)`` and only then runs the tool's SQL; the row-level security
+policies in db/rls.sql read that setting and see nothing when it is empty. Transaction-local
+because the Data API gives each call its own session, so a session-level setting would not
+reach the next call, and because a setting that outlived its transaction is the next
+caller's scope. The subject is resolved to a person inside the same statement, through
+``principal_map``, so an unknown subject fails closed in SQL rather than in a Python lookup
+that could go stale across a reseed.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Iterator, Protocol, Sequence
+
+from server import caller
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SQL_DIR = REPO_ROOT / "db" / "sql"
 
+# The owner, for seeding and reseeding: DDL, loads, roles, policies. Never the read path.
+# Superusers and table owners without FORCE skip row-level security, so a server reading
+# through this would see the whole firm whatever caller it bound.
 DEFAULT_DSN = "postgresql://bizdata:bizdata@localhost:5433/bizdata"
+
+# What the tools read through. Its own variable rather than BIZDATA_DSN, because Ceval and
+# most shells export BIZDATA_DSN as the owner for reseeding, and inheriting that here would
+# put the server back on the superuser without anything saying so.
+READ_DSN = "postgresql://mcp_readonly:mcp_readonly@localhost:5433/bizdata"
+
+# Step 1 of every query. Returns the resolved person id as text ('' when the subject is
+# absent or unknown) and that person's kind. The setting is established even with no
+# subject, as the empty string, so no query ever runs on whatever a pooled or reused session
+# happened to hold.
+CALLER_SQL = (
+    "select set_config('app.person_id', "
+    "coalesce((select person_id::text from principal_map where sub = :caller_sub::text), ''), true) "
+    "as person_id, "
+    "(select kind from principal_map where sub = :caller_sub::text) as kind"
+)
 
 # Postgres identifier rules, near enough: a placeholder is a colon followed by a letter or
 # underscore. Anything else after a colon is an operator or punctuation and is left alone.
@@ -39,7 +70,10 @@ _NAME_CHAR = re.compile(r"[A-Za-z0-9_]")
 
 
 class QueryError(RuntimeError):
-    """A query could not be prepared. Always a bug in the repository, never in the input."""
+    """A query could not be prepared, or must not run on the connection it was given.
+
+    Always a bug in the repository or its configuration, never in the input.
+    """
 
 
 def _scan(sql: str):
@@ -175,6 +209,26 @@ def check_params(sql: str, params: dict[str, Any], where: str) -> None:
 class Backend(Protocol):
     def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]: ...
 
+    def resolve(self) -> tuple[int | None, str | None]: ...
+
+
+def _resolved(row: dict[str, Any] | None) -> tuple[int | None, str | None]:
+    """Step 1's row as (person_id, kind), recorded for the logs before anything else runs.
+
+    Recorded here rather than after the query so that a tool whose SQL fails still logs
+    who it failed for.
+    """
+    text = (row or {}).get("person_id")
+    person_id = int(text) if text not in (None, "") else None
+    kind = (row or {}).get("kind") if person_id is not None else None
+    caller.record(person_id, kind)
+    return person_id, kind
+
+
+# DSNs whose role has already been checked for superuser and BYPASSRLS. Per process, and
+# only ever a pass: a refused DSN is refused on every call rather than cached as a verdict.
+_checked_dsns: set[str] = set()
+
 
 class LocalBackend:
     """psycopg against local Postgres, one connection per query.
@@ -184,20 +238,20 @@ class LocalBackend:
     runs in has nowhere sensible to keep a pool. Matching that shape now means nothing
     about connection lifetime changes when the backend swaps.
 
-    Every query runs in a read-only transaction. The deployed server gets this from the
-    ``mcp_readonly`` Postgres role instead — a permission rather than a promise — but the
-    local database is owned by the seed script, so the guarantee has to come from here.
+    Every query runs in a read-only transaction, and connects as ``mcp_readonly`` through
+    ``BIZDATA_READ_DSN``. The read-only flag is belt to the role's braces: the role is what
+    makes row-level security apply at all, so the first connection to each DSN is checked
+    and refused if it is a superuser or BYPASSRLS, either of which would read the whole
+    firm with every policy in place.
     """
 
     def __init__(self, dsn: str | None = None) -> None:
         import psycopg  # imported here so the aws path never needs it installed
 
         self._psycopg = psycopg
-        self.dsn = dsn or os.environ.get("BIZDATA_DSN", DEFAULT_DSN)
+        self.dsn = dsn or os.environ.get("BIZDATA_READ_DSN", READ_DSN)
 
     def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        from psycopg.rows import dict_row
-
         params = params or {}
         check_params(sql, params, "query")
 
@@ -206,9 +260,41 @@ class LocalBackend:
         # and every literal percent sign in it would need doubling for no reason.
         text, values = (to_pyformat(sql), params) if params else (sql, None)
 
-        with self._psycopg.connect(self.dsn, row_factory=dict_row) as conn:
+        with self._transaction() as cur:
+            cur.execute(to_pyformat(CALLER_SQL), {"caller_sub": caller.current_sub()})
+            _resolved(cur.fetchone())
+            cur.execute(text, values)
+            return list(cur.fetchall())
+
+    def resolve(self) -> tuple[int | None, str | None]:
+        """Resolve the current caller in a transaction with nothing else in it."""
+        with self._transaction() as cur:
+            cur.execute(to_pyformat(CALLER_SQL), {"caller_sub": caller.current_sub()})
+            return _resolved(cur.fetchone())
+
+    def _refuse_privileged(self, conn: Any) -> None:
+        if self.dsn in _checked_dsns:
+            return
+        row = conn.execute(
+            "select rolsuper or rolbypassrls as bypasses from pg_roles where rolname = current_user"
+        ).fetchone()
+        if row is None or row["bypasses"]:
+            raise QueryError(
+                "Refusing to query as a superuser or BYPASSRLS role: row-level security would "
+                "not apply. Point BIZDATA_READ_DSN at mcp_readonly; the owner DSN is for seeding."
+            )
+        _checked_dsns.add(self.dsn)
+
+    @contextmanager
+    def _transaction(self) -> Iterator[Any]:
+        from psycopg.rows import dict_row
+
+        # Autocommit so that conn.transaction() is the real BEGIN READ ONLY ... COMMIT rather
+        # than a savepoint inside the implicit transaction the privilege check would open.
+        with self._psycopg.connect(self.dsn, row_factory=dict_row, autocommit=True) as conn:
+            self._refuse_privileged(conn)
             conn.read_only = True
-            with conn.cursor() as cur:
+            with conn.transaction(), conn.cursor() as cur:
                 # UTC explicitly, because half the mess in this dataset is about when a
                 # row was filed and db/checks/ compares against UTC instants.
                 cur.execute("set time zone 'UTC'")
@@ -230,8 +316,7 @@ class LocalBackend:
                 # to the query that follows it.
                 cur.execute("set jit = off")
 
-                cur.execute(text, values)
-                return list(cur.fetchall())
+                yield cur
 
 
 class AwsBackend:
@@ -252,6 +337,11 @@ class AwsBackend:
     they are attached to the ``mcp_readonly`` role instead — see db/seeds/mcp_readonly.sql
     for why that is the role rather than a cluster parameter, and for the finding that
     Aurora ships JIT off already where community Postgres 16 ships it on.
+
+    Scoping is the one thing that cannot be attached to the role, and it is why a query is
+    four HTTPS calls here rather than one: begin, set the caller, run the query, commit. The
+    Data API shares a session only inside a transaction, so ``set_config(..., true)`` in its
+    own call would be gone before the query arrived.
     """
 
     def __init__(self, dsn: str | None = None) -> None:
@@ -262,7 +352,33 @@ class AwsBackend:
     def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         params = params or {}
         check_params(sql, params, "query")
-        return self.api.query(sql, params)
+        with self._transaction() as transaction_id:
+            _resolved(self._caller_row(transaction_id))
+            return self.api.execute_in(transaction_id, sql, params)
+
+    def resolve(self) -> tuple[int | None, str | None]:
+        """Resolve the current caller in a transaction with nothing else in it."""
+        with self._transaction() as transaction_id:
+            return _resolved(self._caller_row(transaction_id))
+
+    def _caller_row(self, transaction_id: str) -> dict[str, Any] | None:
+        rows = self.api.execute_in(transaction_id, CALLER_SQL, {"caller_sub": caller.current_sub()})
+        return rows[0] if rows else None
+
+    @contextmanager
+    def _transaction(self) -> Iterator[str]:
+        transaction_id = self.api.begin()
+        try:
+            yield transaction_id
+            self.api.commit(transaction_id)
+        except BaseException:
+            try:
+                self.api.rollback(transaction_id)
+            except Exception:
+                # The original error is the one worth raising. A transaction left open by a
+                # failed rollback holds no locks a read takes and the Data API expires it.
+                pass
+            raise
 
 
 BACKENDS = {"local": LocalBackend, "aws": AwsBackend}
@@ -306,6 +422,11 @@ def query(name: str, params: dict[str, Any] | None = None, **substitutions: str)
     if substitutions:
         sql = sql.format(**substitutions)
     return backend().query(sql, params)
+
+
+def resolve_caller() -> tuple[int | None, str | None]:
+    """(person_id, kind) for the current caller, (None, None) for none or an unknown one."""
+    return backend().resolve()
 
 
 def all_query_names() -> Sequence[str]:
