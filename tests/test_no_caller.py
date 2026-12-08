@@ -187,5 +187,5 @@ def test_unknown_sub_in_sql(ro_conn):
     and the query after it in the same transaction sees nothing."""
     with ro_conn.transaction():
         row = ro_conn.execute(db.to_pyformat(db.CALLER_SQL), {"caller_sub": UNKNOWN}).fetchone()
-        assert row == ("", None)
+        assert row == ("", None, False)
         assert scalar(ro_conn, "select count(*) from engagement_health_v1") == 0
