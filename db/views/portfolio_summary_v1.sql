@@ -21,13 +21,17 @@
 -- schema: fixed fee takes the fee as revenue, time and materials takes billable value at rate
 -- card. Restating it as a single formula is how mess case 4 stops being a contradiction.
 --
--- Scope: active engagements, firm-wide, deliberately not narrowed to whatever the caller
--- filtered its rows to. This is the same decision get_time_summary's data_completeness block
--- makes, for the same reason — a portfolio summary computed over the three engagements
--- somebody asked about is not a portfolio summary. The field names say `active` so a reader
--- cannot mistake which denominator is in play.
+-- Scope: active engagements, deliberately not narrowed to whatever the caller filtered its
+-- rows to — a portfolio summary computed over the three engagements somebody asked about is
+-- not a portfolio summary. The field names say `active` so a reader cannot mistake which
+-- denominator is in play.
+--
+-- Under per-caller scoping "the portfolio" is the caller's: both views run as the caller
+-- (security_invoker, as engagement_burn_v1 explains), so a partner's totals are over the
+-- engagements they are on and a service principal's are firm-wide. Decided at Gate 1 and
+-- documented on the tools; coverage, by contrast, stays firm-wide (db/definer.sql).
 
-create or replace view portfolio_summary_v1 as
+create or replace view portfolio_summary_v1 with (security_invoker = true) as
 with per_engagement as (
     select
         f.period_start,
@@ -125,7 +129,7 @@ window w as (order by period_start);
 -- than a grouping set on the one above because the two grains are read by different callers
 -- and a nullable dimension column would make every consumer branch on which shape it got.
 
-create or replace view portfolio_client_summary_v1 as
+create or replace view portfolio_client_summary_v1 with (security_invoker = true) as
 with per_engagement as (
     select
         f.period_start,

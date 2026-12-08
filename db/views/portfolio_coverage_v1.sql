@@ -23,66 +23,22 @@
 -- Written at step 2 inside engagement_health_v1.sql and moved to its own file at step 3,
 -- unchanged, when engagement_burn_v1 became a second consumer and the load order had to
 -- put this first.
+--
+-- Under per-caller scoping the query itself moved into firm_coverage_weeks() in
+-- db/definer.sql, unchanged, because coverage is firm-wide by definition: is this week
+-- readable is not answerable from one partner's engagements, and a scoped answer would
+-- move the run rates of the engagements they do see. The function returns week-level
+-- counts only. This view keeps the name and the columns every consumer reads, runs as the
+-- caller like every other view (security_invoker, declared here because create or
+-- replace without WITH resets it), and returns nothing when there is no caller.
 
-create or replace view portfolio_coverage_v1 as
-with bounds as (
-    select min(entry_date) as first_day, max(entry_date) as last_day
-    from time_entries
-),
-
-weeks as (
-    select
-        w::date                          as week_start,
-        (w + interval '6 days')::date    as week_end
-    from bounds b
-    cross join generate_series(
-        date_trunc('week', b.first_day::timestamp),
-        date_trunc('week', b.last_day::timestamp),
-        interval '1 week'
-    ) w
-),
-
--- The denominator is the engagements that were contractually live that week, not a flat
--- count of everything marked active. An engagement that had not started yet cannot fail
--- to report, and counting it would make the opening weeks of the window look like
--- coverage gaps and drag every run rate that reads them.
-live as (
-    select k.week_start, count(*) as engagements_active
-    from weeks k
-    join engagements e
-      on e.status = 'active'
-     and e.start_date <= k.week_end
-     and e.end_date   >= k.week_start
-    group by k.week_start
-),
-
-reporting as (
-    select k.week_start, count(distinct t.engagement_id) as engagements_reporting
-    from weeks k
-    join time_entries t on t.entry_date between k.week_start and k.week_end
-    join engagements e  on e.id = t.engagement_id and e.status = 'active'
-    group by k.week_start
-)
-
+create or replace view portfolio_coverage_v1 with (security_invoker = true) as
 select
-    k.week_start,
-    k.week_end,
-    coalesce(l.engagements_active, 0)     as engagements_active,
-    coalesce(r.engagements_reporting, 0)  as engagements_reporting,
-    case
-        when coalesce(l.engagements_active, 0) = 0 then null
-        else round(100.0 * coalesce(r.engagements_reporting, 0) / l.engagements_active, 1)
-    end as pct_active_reporting,
-
-    -- The 60% floor is the coverage rule from the decision record, and it is the one
-    -- threshold in this chain that is not data. It belongs to the reading of the period
-    -- rather than to the calibration of the score: a different weighting of burn against
-    -- margin is a judgment call, whereas a week nobody filed against is unreadable at any
-    -- weighting.
-    case
-        when coalesce(l.engagements_active, 0) = 0 then false
-        else coalesce(r.engagements_reporting, 0)::numeric / l.engagements_active < 0.60
-    end as firm_wide_gap
-from weeks k
-left join live      l on l.week_start = k.week_start
-left join reporting r on r.week_start = k.week_start;
+    week_start,
+    week_end,
+    engagements_active,
+    engagements_reporting,
+    pct_active_reporting,
+    firm_wide_gap
+from firm_coverage_weeks()
+where nullif(current_setting('app.person_id', true), '') is not null;

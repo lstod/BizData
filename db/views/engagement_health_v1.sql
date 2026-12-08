@@ -28,7 +28,8 @@
 -- Neither does anything below reconcile burn against margin. Mess case 4 is a fixed-fee
 -- engagement at negative margin whose burn looks fine, and both components scoring it
 -- independently is the correct behaviour. An agreement between them would be invented.
-
+--
+-- Both views run as the caller (security_invoker), as engagement_burn_v1 explains.
 
 -- --------------------------------------------------------------------------------------
 -- engagement_health_components_v1
@@ -44,7 +45,7 @@
 -- missing data read as good news, which is the failure mode mess case 3 exists to punish.
 -- --------------------------------------------------------------------------------------
 
-create or replace view engagement_health_components_v1 as
+create or replace view engagement_health_components_v1 with (security_invoker = true) as
 with model as (
     select version from scoring_model where is_active
 ),
@@ -162,7 +163,7 @@ from normalised;
 --     where period_start = date_trunc('month', :as_of_date)
 -- --------------------------------------------------------------------------------------
 
-create or replace view engagement_health_v1 as
+create or replace view engagement_health_v1 with (security_invoker = true) as
 with agg as (
     select
         engagement_id,

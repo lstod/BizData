@@ -28,8 +28,12 @@
 -- margin whose burn looks fine; margin_ratio and burn_ratio both report that faithfully
 -- and neither is reconciled against the other, because an agreement between them would
 -- be invented. What to do about it is scope-escalation, at step 8.
+--
+-- security_invoker: the view runs as the caller, so db/rls.sql scopes every table it reads
+-- to the caller's engagements. Declared in the definition rather than by ALTER VIEW
+-- because create or replace without WITH resets it, and --views-only re-runs this file.
 
-create or replace view engagement_burn_v1 as
+create or replace view engagement_burn_v1 with (security_invoker = true) as
 with bounds as (
     select
         date_trunc('month', min(entry_date))::date as first_period,
