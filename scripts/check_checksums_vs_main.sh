@@ -28,6 +28,8 @@ PERIOD=2026-08
 SEEDS=${SEEDS:-"42 43 9001 9002 9003 9004 9005 9006 9007 9008 9009 9010 9011 9012 9013 9014 9015"}
 WORK=$(mktemp -d /tmp/bizdata-checksums.XXXXXX)
 
+# Files go in on stdin rather than with -f: the docker fallback's psql runs inside the
+# container, where a host path names nothing.
 if command -v psql >/dev/null; then
     sql() { psql "$DSN" -X -Aqt "$@"; }
 else
@@ -60,10 +62,10 @@ for seed in $SEEDS; do
     problems=()
 
     seed_with "$MAIN_DIR" "$seed"
-    sql -f "$MAIN_DIR/db/checks/checksums.sql" > "$WORK/main.txt"
+    sql < "$MAIN_DIR/db/checks/checksums.sql" > "$WORK/main.txt"
 
     seed_with "$REPO" "$seed"
-    sql -f "$REPO/db/checks/checksums.sql" > "$WORK/run-1.txt"
+    sql < "$REPO/db/checks/checksums.sql" > "$WORK/run-1.txt"
 
     # Read between the two loads, while run 1's rows are in. Read as the owner, which
     # bypasses row-level security; as mcp_readonly these would be one caller's rows.
@@ -76,7 +78,7 @@ for seed in $SEEDS; do
             from principal_map" > "$WORK/principals.txt"
 
     seed_with "$REPO" "$seed"
-    sql -f "$REPO/db/checks/checksums.sql" > "$WORK/run-2.txt"
+    sql < "$REPO/db/checks/checksums.sql" > "$WORK/run-2.txt"
 
     # What the staffing says, computed from the assignments rather than from the rows the
     # generator emitted, so a bug in how it emits them cannot agree with itself.
