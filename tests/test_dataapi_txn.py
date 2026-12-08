@@ -58,10 +58,11 @@ class FakeRdsData:
     """Records every rds-data call. Hands out a fresh transaction id per begin."""
 
     def __init__(self, answer: Callable[[str], list[dict[str, Any]]] = lambda sql: [],
-                 fail: Callable[[str], bool] = lambda sql: False) -> None:
+                 fail: Callable[[str], bool] = lambda sql: False, privileged: bool = False) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.answer = answer
         self.fail = fail
+        self.privileged = privileged
         self._next = 0
 
     @property
@@ -82,7 +83,7 @@ class FakeRdsData:
             params = {p["name"]: p["value"] for p in kwargs.get("parameters", [])}
             sub = params.get("caller_sub", {}).get("stringValue")
             person_id, kind = PRINCIPALS.get(sub, ("", None))
-            return response([{"person_id": person_id, "kind": kind}])
+            return response([{"person_id": person_id, "kind": kind, "privileged": self.privileged}])
         return response(self.answer(sql))
 
     def commit_transaction(self, **kwargs: Any) -> dict[str, Any]:
@@ -170,6 +171,21 @@ def test_caller_statement_error_rolls_back_before_the_query(aws):
 
     assert fake.operations == ["begin_transaction", "execute_statement", "rollback_transaction"]
     assert all(kwargs.get("sql") != QUERY for _, kwargs in fake.calls)
+
+
+def test_privileged_secret_is_refused_before_the_query(aws):
+    """AC-3 on the Data API: a secret whose role is superuser or BYPASSRLS is refused from the
+    caller statement's own answer, with no extra call. The query is never sent and the
+    transaction is rolled back."""
+    fake = FakeRdsData(answer=lambda sql: [{"engagement_id": 7}], privileged=True)
+    backend = aws(fake)
+
+    with pytest.raises(db.QueryError, match="superuser or BYPASSRLS"):
+        backend.query(QUERY, {"engagement_id": 7})
+
+    assert fake.operations == ["begin_transaction", "execute_statement", "rollback_transaction"]
+    assert all(kwargs.get("sql") != QUERY for _, kwargs in fake.calls)
+    assert fake.calls[-1][1]["transactionId"] == "tx-1"
 
 
 def _portfolio_head(sql: str) -> list[dict[str, Any]]:

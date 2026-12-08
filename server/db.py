@@ -56,11 +56,21 @@ READ_DSN = "postgresql://mcp_readonly:mcp_readonly@localhost:5433/bizdata"
 # absent or unknown) and that person's kind. The setting is established even with no
 # subject, as the empty string, so no query ever runs on whatever a pooled or reused session
 # happened to hold.
+#
+# It also says whether the session's role skips row-level security. That rides along here
+# rather than in a check of its own because on the Data API a check of its own is a fifth
+# HTTPS call per query, and there is no connection to check once and remember.
 CALLER_SQL = (
     "select set_config('app.person_id', "
     "coalesce((select person_id::text from principal_map where sub = :caller_sub::text), ''), true) "
     "as person_id, "
-    "(select kind from principal_map where sub = :caller_sub::text) as kind"
+    "(select kind from principal_map where sub = :caller_sub::text) as kind, "
+    "(select rolsuper or rolbypassrls from pg_roles where rolname = current_user) as privileged"
+)
+
+PRIVILEGED_REFUSAL = (
+    "Refusing to query as a superuser or BYPASSRLS role: row-level security would not apply. "
+    "Point BIZDATA_READ_DSN (or, on aws, BIZDATA_SECRET_ARN) at mcp_readonly; the owner is for seeding."
 )
 
 # Postgres identifier rules, near enough: a placeholder is a colon followed by a letter or
@@ -216,8 +226,11 @@ def _resolved(row: dict[str, Any] | None) -> tuple[int | None, str | None]:
     """Step 1's row as (person_id, kind), recorded for the logs before anything else runs.
 
     Recorded here rather than after the query so that a tool whose SQL fails still logs
-    who it failed for.
+    who it failed for. A privileged session is refused here, before the tool's SQL is sent;
+    raising inside the transaction is what rolls it back on both backends.
     """
+    if (row or {}).get("privileged"):
+        raise QueryError(PRIVILEGED_REFUSAL)
     text = (row or {}).get("person_id")
     person_id = int(text) if text not in (None, "") else None
     kind = (row or {}).get("kind") if person_id is not None else None
@@ -279,10 +292,7 @@ class LocalBackend:
             "select rolsuper or rolbypassrls as bypasses from pg_roles where rolname = current_user"
         ).fetchone()
         if row is None or row["bypasses"]:
-            raise QueryError(
-                "Refusing to query as a superuser or BYPASSRLS role: row-level security would "
-                "not apply. Point BIZDATA_READ_DSN at mcp_readonly; the owner DSN is for seeding."
-            )
+            raise QueryError(PRIVILEGED_REFUSAL)
         _checked_dsns.add(self.dsn)
 
     @contextmanager
@@ -340,8 +350,10 @@ class AwsBackend:
 
     Scoping is the one thing that cannot be attached to the role, and it is why a query is
     four HTTPS calls here rather than one: begin, set the caller, run the query, commit. The
-    Data API shares a session only inside a transaction, so ``set_config(..., true)`` in its
-    own call would be gone before the query arrived.
+    Data     API shares a session only inside a transaction, so ``set_config(..., true)`` in its
+    own call would be gone before the query arrived. The same statement reports whether the
+    secret's role skips row-level security, so a master secret handed to the server is
+    refused before the query is sent rather than serving the firm.
     """
 
     def __init__(self, dsn: str | None = None) -> None:

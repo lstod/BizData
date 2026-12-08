@@ -45,7 +45,7 @@ def test_the_servers_own_statement_is_transaction_local(ro_conn):
     sets the caller for its own transaction only."""
     with ro_conn.transaction():
         row = ro_conn.execute(db.to_pyformat(db.CALLER_SQL), {"caller_sub": CHECKS}).fetchone()
-        assert row == (str(CHECKS_ID), "service")
+        assert row == (str(CHECKS_ID), "service", False)
         assert scalar(ro_conn, "select count(*) from invoices") > 0
 
     with ro_conn.transaction():
