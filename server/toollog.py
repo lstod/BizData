@@ -17,6 +17,14 @@ Seven fields, every line:
     latency_ms             wall clock inside the handler, database included
     scoring_model_version  the weights in force when the answer was computed
 
+and two saying who it was for, which is what makes it an audit log rather than a usage log:
+
+    caller_person_id       the person the caller resolved to, null for none or unknown
+    caller_kind            person or service, null alongside a null person
+
+Both are what the database resolved, written by server/db.py during the call (see
+server/caller.py), not what the client claimed. Never the token and never the sub.
+
 Locally the line goes to stdout. Deployed at step 5 the same line lands in CloudWatch Logs
 untouched, because it is already one JSON object per line, and step 9's ``publish_pack``
 writes each run's full set to S3 under runs/<run_id>/.
@@ -47,6 +55,8 @@ from collections import deque
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable, TypeVar
+
+from server import caller
 
 LOGGER_NAME = "bizdata.toolcall"
 
@@ -104,20 +114,22 @@ def logged(fn: F) -> F:
             bound.arguments["run_id"] = run_id
 
         started = time.perf_counter()
-        try:
-            result = fn(*bound.args, **bound.kwargs)
-        except Exception as exc:
-            _emit(
-                run_id=run_id,
-                tool=fn.__name__,
-                arguments=arguments,
-                total_count=None,
-                returned_count=None,
-                latency_ms=_elapsed(started),
-                scoring_model_version=None,
-                error=f"{type(exc).__name__}: {exc}",
-            )
-            raise
+        with caller.call_scope() as who:
+            try:
+                result = fn(*bound.args, **bound.kwargs)
+            except Exception as exc:
+                _emit(
+                    run_id=run_id,
+                    tool=fn.__name__,
+                    arguments=arguments,
+                    total_count=None,
+                    returned_count=None,
+                    latency_ms=_elapsed(started),
+                    scoring_model_version=None,
+                    **who,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                raise
 
         _emit(
             run_id=run_id,
@@ -127,6 +139,7 @@ def logged(fn: F) -> F:
             returned_count=getattr(result, "returned_count", None),
             latency_ms=_elapsed(started),
             scoring_model_version=getattr(result, "scoring_model_version", None),
+            **who,
         )
         return result
 

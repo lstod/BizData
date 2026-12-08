@@ -81,6 +81,48 @@ second Cognito app client that can do `client_credentials` and nothing else. The
 can only do `authorization_code`, so the test path and the demo path cannot be confused for one
 another.
 
+**Each caller sees only the engagements they are on, and Postgres enforces it rather than the
+tools.** Two tables carry the mapping: `engagement_access` (person, engagement, and a role of
+`lead`, `staff` or `service`) and `principal_map` (token subject to person, of kind `person` or
+`service`). Both are derived from the generator's own staffing, as a synthetic stand-in for an HR
+sync. Two service principals, `bizdata-checks` and `ceval-reviewer`, can see every engagement.
+They have negative person ids and no `people` row.
+
+- **The caller comes from the verified token's `sub`**, or from `BIZDATA_DEV_PRINCIPAL` when auth
+  is off. With auth on, that variable is ignored and a warning says so. The caller is never a tool
+  argument: no tool's input schema has a person, caller, principal, sub or user parameter, and
+  `tests/test_tool_schemas.py` asserts it.
+- **Every query runs in its own transaction.** `server/db.py` first runs
+  `set_config('app.person_id', …, true)`, resolving the subject through `principal_map` in the same
+  statement, and only then runs the tool's SQL. The setting is transaction-local, so it cannot
+  outlive the query it scopes. It also has to share a transaction with the query, because the Data
+  API gives each call its own session. Deployed, that is four HTTPS calls per query where there
+  was one: begin, `set_config`, the query, commit. `list_engagements` with the portfolio block
+  takes twelve.
+- **Row-level security is forced on seven tables**: `engagements`, `time_entries`, `invoices`,
+  `sow_line_items`, `engagement_access`, `clients` and `people`. Every policy is `to mcp_readonly`.
+  With no caller, or a subject `principal_map` does not know, `app.person_id` is empty, every
+  policy matches nothing, and every read returns zero rows. Failing closed is the absence of a
+  match rather than a branch someone has to remember to write.
+- **All seven views are `security_invoker = true`**, so a view reads the caller's rows rather than
+  its owner's. The option is set inside each `create or replace view`, so `seed.py --views-only`
+  cannot strip it.
+- **The server refuses to read as a superuser or a BYPASSRLS role.** Locally it connects as
+  `mcp_readonly` through `BIZDATA_READ_DSN`. Either attribute skips every policy, so on both
+  backends the caller statement that opens every query also reports the role's attributes, and
+  the query is refused before its SQL is sent. Locally the role is checked on first connect as
+  well. A misconfigured DSN or secret fails loudly instead of returning the firm.
+- **`publish_pack` and `get_run_ledger` are firm-level.** They fingerprint and archive the whole
+  period, and a partner's digest of their own slice would be recorded as the firm's. Both refuse
+  any caller that is not a service principal, and the refusal is logged.
+
+The proof is a pytest suite in `tests/`:
+
+- With no caller, every table, view, function and read tool returns nothing.
+- Two partners see disjoint sets, each exactly their own `engagement_access` rows.
+- On all seventeen fixture seeds, a leader's burn, financials and health rows match what
+  `bizdata-checks` sees for the same engagements.
+
 **Credentials are not in the repository, and that is asserted rather than trusted.**
 `scripts/check_plugin.py` includes four assertions that no credential ships in the published plugin
 manifest, one of which compares against the real client secret fetched from Terraform. The
@@ -125,30 +167,85 @@ know that it is not one. Evidence: `docs/evidence/step-10-cowork-run.txt` §2a.
 
 ## What is not enforced, worst first
 
-**Per-user data scoping does not exist, and this is the real gap.** There is one Cognito app client
-and one `mcp_readonly` database role, so every authenticated caller sees the entire portfolio.
-There is no notion of "this partner's engagements" anywhere in the stack. For a services firm that
-is exactly wrong — engagement financials are among the more closely held numbers in the business,
-and a shared service account returning everything to everyone is the most common real-world flaw in
-builds shaped like this one.
+**Scoping is built, but nobody real is mapped, and the deployed endpoint predates it.**
+`principal_map` holds synthetic `person-<id>` subjects and the two service principals. It holds no
+Cognito user, and not the machine client `scripts/check_auth.py` uses. An unknown subject fails
+closed, so a server redeployed from this code returns nothing to every real caller until a mapping
+exists. That mapping is a deploy prerequisite, and so is an HR sync to replace the
+generator-derived `engagement_access`. Cowork's connector form already offers **"Individual
+sign-in — each member signs in to connect"**, so the client half exists. The deployed function has
+not been redeployed since this change. Until it is, the live endpoint is the unscoped build: one
+app client, one role, and the whole portfolio for any authenticated caller.
 
-The remedy is not speculative, because the surface for it already exists on both sides. Cowork's
-connector form offers **"Individual sign-in — each member signs in to connect"**, which is the
-product's own answer. Server-side it means carrying the authenticated subject into the query layer:
-a `person_id` claim on the token, a scoping predicate applied in `db/sql/` rather than in the tool
-handlers, and Postgres row-level security underneath so a missed predicate fails closed instead of
-returning the portfolio. The reason it is not built here is that scoping synthetic data to
-synthetic users would demonstrate the mechanism and prove nothing about the hard part, which is
-deciding who may see what.
+**The application is the trust boundary for who the caller is.** `app.person_id` is an ordinary
+setting, so anyone holding the `mcp_readonly` credential can set it to any person and read as them.
+That is inherent to row-level security keyed on a session setting. What protects it is that the
+credential sits in Secrets Manager, readable only by the Lambda's role. `principal_map` is readable
+with no caller, because it has to be in order to resolve one, so the list of subjects and person
+ids is not secret from that role either.
 
-**Audit logging is half built, and the missing half is the same gap.** Every tool call already
-writes one JSON line to CloudWatch with the run id, the tool, the arguments, the row counts, the
-latency and the scoring model version, and every HTTP request writes another with the protocol
-version and user agent. What no line records is **who** — `server/reqlog.py` logs `authenticated`
-as a bare boolean, deliberately, because the alternative is putting a credential in a log. With no
-per-user identity there is nothing else to record. So "the client says this number is wrong" is
-answerable today and "who ran this and what were they entitled to see" is not, and both are fixed
-by the same piece of work.
+**Service principals share the token subjects' namespace.** `bizdata-checks` and `ceval-reviewer`
+sit in `principal_map` beside token subjects, so a token whose `sub` were literally
+`bizdata-checks` would resolve firm-wide. Cognito subs are UUIDs, so the risk is low. A real
+deployment should still keep service principals out of the token path, for example by refusing
+`kind = 'service'` when the caller came from a token, or by giving service names a prefix no
+issuer can mint.
+
+**Some figures cross engagement lines on purpose.** A per-engagement figure must not depend on who
+asks. Two inputs are cross-engagement by definition:
+
+- The run rate excludes weeks under the firm-wide 60% coverage floor.
+- DSO compares a client's payment against every paid invoice it has.
+
+Scoping either one changed partners' burn, financials and health rows when it was measured. So
+each is served by a `security definer` function owned by `scope_definer`, a NOLOGIN role that is
+neither superuser nor BYPASSRLS. Both functions fail closed with no caller. What each one shows:
+
+- `firm_coverage_weeks()` shows every partner the firm's weekly filing counts. It returns counts
+  only, with no engagement or person ids.
+- `client_payment_days()` shows paid dates and days-to-pay, with no amounts, for invoices at any
+  client the caller shares. That includes invoices on engagements another partner leads.
+
+The `people` policy has a similar edge: a partner sees the cost and bill rates of everyone who
+filed time on their engagements, because those are the rows the views join to.
+
+**Audit logging records who, as the database resolved it.** The tool-call line and the HTTP request
+line now carry `caller_person_id` and `caller_kind`. They record what `principal_map` resolved, not
+what the client claimed. They never carry the token, and never the `sub`, which is a stable
+personal identifier; the person id says enough. Three gaps remain:
+
+- A request that never reaches a query, such as a 401 or a `tools/list`, logs both fields as null.
+- Turning a person id back into a human needs `principal_map` and `people`.
+- `engagement_access` is not versioned. "Who ran this" is answerable; "what were they entitled to
+  see at the time" is answerable only as of today.
+
+**Two tools are firm-level, so a single partner cannot run the review end to end.**
+`get_run_ledger` and `publish_pack` refuse anyone but a service principal. A partner can triage and
+examine their own engagements, but cannot open or close a run. The portfolio block in
+`list_engagements` is scoped too: a partner's totals and blended margin are over the engagements
+they can see, not the firm's, and the tool's description says so.
+
+**Access is not time-bounded.** `engagement_access` ignores assignment dates, so someone staffed on
+an engagement for a month can see it for its whole life.
+
+**Owner reads have no caller, and get silently different figures.** The superuser skips row-level
+security on tables, but the two definer functions still fail closed on an empty `app.person_id`. So
+`psql` as the owner with no caller sees no coverage weeks and no DSO, and nothing errors.
+`scripts/sweep.sh` and `scripts/ceiling_report.sh` set `PGOPTIONS='-c app.person_id=-2'`, which is
+the `bizdata-checks` service principal, and anyone running `db/checks/` by hand needs the same.
+
+**Aurora is proved only against a fake.** There were no AWS credentials for this work:
+
+- The Data API transaction sequence is tested against a fake `rds-data` client
+  (`tests/test_dataapi_txn.py`).
+- FORCE, `security_invoker` and the definer functions are documented to behave on Aurora
+  PostgreSQL 16 as they do on community Postgres 16, but nobody has observed them there.
+- On the aws backend, `seed.py` grants `scope_definer` to the master role and `CREATE` on `public`
+  to `scope_definer`. Neither has run.
+- An Aurora master without BYPASSRLS would read zero rows through the owner-DSN reads.
+- `scripts/demo_late_entries.py --backend aws` reads and inserts as the Aurora master. Under
+  FORCE row-level security with no owner policy, a master without BYPASSRLS would get zero rows
+  and denied inserts. This is untested.
 
 **Retention and residency are set but not designed.** Both CloudWatch log groups are at 30-day
 retention and the archive bucket carries a lifecycle rule; neither has been reconciled against any
@@ -189,10 +286,12 @@ manual for that reason.
 
 In order, and the order is the argument:
 
-1. **Per-user scoping**, with row-level security underneath so a missed predicate fails closed.
-   Everything else is smaller than this.
-2. **Attribution in the audit log**, which falls out of (1) and turns the existing tool-call log
-   into something an auditor can use.
+1. **A real principal mapping.** That means Cognito subjects in `principal_map` and an HR sync,
+   with assignment dates, behind `engagement_access`. The scoping underneath is built and fails
+   closed; without the mapping it serves nobody, which is the safe way round but is not a
+   service. Everything else is smaller than this.
+2. **A versioned access history**, so the person id the audit log now records can be answered
+   with what that person was entitled to see at the time, and not only what they can see today.
 3. **Tokenisation of names at the view layer**, if the client's classification requires it.
 4. **A network posture agreed in writing** before anything is deployed — allowlisting, egress, and
    where the data is permitted to be.

@@ -22,6 +22,12 @@ itself and that is worth having in the write-up alongside the protocol version. 
 never the token, never a prefix of it. During the Cognito work the question "is Cowork
 even sending a bearer token" is the first fork in every debugging session, and inferring
 it from a 401 is guessing.
+
+And ``caller_person_id`` and ``caller_kind``: who the request was served as, once the
+database had resolved it. The middleware creates the holder for the request and server/db.py
+fills it in during whatever tool call the request carried (see server/caller.py), so a
+request that never reached a query, a 401 for instance, logs both as null. The sub itself is
+never logged, for the same reason the token is not.
 """
 
 from __future__ import annotations
@@ -30,6 +36,8 @@ import json
 import sys
 import time
 from typing import Any, Callable, TextIO
+
+from server import caller
 
 # Set by configure(). stdout in Lambda is CloudWatch Logs, which is the whole delivery
 # mechanism — the same arrangement server/toollog.py uses, for the same reason.
@@ -75,18 +83,20 @@ class RequestLogMiddleware:
                 status["code"] = message["status"]
             await send(message)
 
-        try:
-            await self.app(scope, receive, send_wrapper)
-        finally:
-            line = {
-                "event": "http_request",
-                "method": scope.get("method"),
-                "path": scope.get("path"),
-                "status": status["code"],
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                "mcp_protocol_version": _header(headers, "mcp-protocol-version"),
-                "user_agent": _header(headers, "user-agent"),
-                # Presence only. The value is a credential.
-                "authenticated": _header(headers, "authorization") is not None,
-            }
-            print(json.dumps(line), file=_stream, flush=True)
+        with caller.request_scope() as who:
+            try:
+                await self.app(scope, receive, send_wrapper)
+            finally:
+                line = {
+                    "event": "http_request",
+                    "method": scope.get("method"),
+                    "path": scope.get("path"),
+                    "status": status["code"],
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "mcp_protocol_version": _header(headers, "mcp-protocol-version"),
+                    "user_agent": _header(headers, "user-agent"),
+                    # Presence only. The value is a credential.
+                    "authenticated": _header(headers, "authorization") is not None,
+                    **who,
+                }
+                print(json.dumps(line), file=_stream, flush=True)

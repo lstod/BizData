@@ -21,7 +21,8 @@ printf '%-7s %-6s %-8s %-8s %-9s %-6s %-6s %-5s %s\n' \
 
 for seed in $SEEDS; do
     "$PY" "$REPO/scripts/seed.py" --seed "$seed" --period 2026-08 --dsn "$DSN" >/dev/null
-    psql "$DSN" -X -q -t -A -F' ' -c "
+    # Owner reads with no caller get no coverage weeks or DSO from the fail-closed definer functions; -2 is the bizdata-checks service principal.
+    PGOPTIONS="${PGOPTIONS:-} -c app.person_id=-2" psql "$DSN" -X -q -t -A -F' ' -c "
     with burn as (
         select * from engagement_burn_v1
         where period_start = '2026-08-01' and status = 'active'

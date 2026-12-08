@@ -36,6 +36,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -127,6 +128,26 @@ def anchors_for(seed: int) -> dict[str, Any]:
     reseeds. Same source either way, so the two paths cannot drift.
     """
     return json.loads(json.dumps(generate(seed, PERIOD).mess, default=str))
+
+
+CHECKS_PRINCIPAL = "bizdata-checks"
+
+
+def read_as_checks(backend: str) -> None:
+    """Read through the scoped path as the bizdata-checks service principal.
+
+    Two DSNs from here on, and the split is the point. ``--dsn`` is the owner, which
+    reseeding needs for DDL and which server/db.py now refuses to read through, because a
+    superuser skips row-level security and a harness reading as one would pass whatever the
+    policies did. Reads go through ``BIZDATA_READ_DSN`` as ``mcp_readonly``, so every
+    assertion below exercises the same scoping a real caller gets, as a principal that can
+    see every engagement.
+
+    Called from main() rather than at import, and only fills the variable when it is unset:
+    Ceval imports these harnesses and names its own principal before it does.
+    """
+    os.environ.setdefault("BIZDATA_DEV_PRINCIPAL", CHECKS_PRINCIPAL)
+    db._backend = db.get_backend(backend, os.environ.get("BIZDATA_READ_DSN", db.READ_DSN))
 
 
 def reseed(seed: int, dsn: str) -> None:
@@ -731,7 +752,7 @@ def report(seed: int, checks: Checks, verbose: bool) -> bool:
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, action="append", help="Repeatable. Every fixture seed when omitted.")
-    ap.add_argument("--dsn", default=db.DEFAULT_DSN)
+    ap.add_argument("--dsn", default=db.DEFAULT_DSN, help="Owner DSN, for reseeding. Reads use BIZDATA_READ_DSN.")
     ap.add_argument("--no-reseed", action="store_true", help="Use the database as it stands.")
     ap.add_argument("--verbose", "-v", action="store_true", help="Print passing assertions too.")
     ap.add_argument(
@@ -760,7 +781,7 @@ async def main() -> int:
     # Anchors come from the generator rather than the database, so the harness does not
     # care which backend is underneath. That is exactly what makes this a parity check:
     # every assertion below was written for local Postgres and none of them was touched.
-    db._backend = db.get_backend(args.backend, args.dsn)
+    read_as_checks(args.backend)
 
     ok = True
     for seed in seeds:

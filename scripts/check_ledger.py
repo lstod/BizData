@@ -60,7 +60,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from check_tools import PERIOD, Checks, report, reseed  # noqa: E402
+from check_tools import PERIOD, Checks, read_as_checks, report, reseed  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from server import archive as archive_mod  # noqa: E402
@@ -573,7 +573,11 @@ async def run_seed(seed: int, checks: Checks, dsn: str) -> None:
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, action="append", help="Repeatable. Every fixture seed when omitted.")
-    ap.add_argument("--dsn", default=db.DEFAULT_DSN)
+    ap.add_argument(
+        "--dsn",
+        default=db.DEFAULT_DSN,
+        help="Owner DSN, for reseeding and the probe rows this harness writes. Tool reads use BIZDATA_READ_DSN.",
+    )
     ap.add_argument("--no-reseed", action="store_true", help="Use the database as it stands.")
     ap.add_argument("--verbose", "-v", action="store_true", help="Print passing assertions too.")
     ap.add_argument("--keep", type=Path, help="Write each seed's archive here and leave it.")
@@ -583,8 +587,10 @@ async def main() -> int:
     if args.no_reseed and len(seeds) > 1:
         ap.error("--no-reseed needs a single --seed, since it cannot change the loaded data")
 
-    # Local, always, and not negotiable by environment. This harness inserts rows.
-    db._backend = db.get_backend("local", args.dsn)
+    # Local, always, and not negotiable by environment. This harness inserts rows. The
+    # inserts and the session-blindness reads stay on the owner DSN: they touch tables only,
+    # which the owner reads whole, and only the owner can write.
+    read_as_checks("local")
 
     root = args.keep or Path(tempfile.mkdtemp(prefix="check-ledger-"))
     root.mkdir(parents=True, exist_ok=True)

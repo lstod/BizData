@@ -8,6 +8,10 @@
 -- columns. A sequence assigned id is a sequence dependent checksum, and the seed has
 -- to be reproducible down to the byte.
 
+-- The access tables live in db/access.sql and are created after the rows land, but they
+-- go first here: engagement_access references engagements, and a reseed that left
+-- yesterday's access rows behind would be scoping today's engagements by them.
+drop table if exists engagement_access, principal_map cascade;
 drop table if exists invoices cascade;
 drop table if exists time_entries cascade;
 drop table if exists sow_line_items cascade;

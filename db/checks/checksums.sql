@@ -10,6 +10,9 @@
 -- its text rendering follows the session TimeZone. Without this line the checksum would
 -- depend on the client's locale rather than on the data, and the check would be
 -- reassuring instead of true.
+--
+-- Run it as the owner, as above. Every table but principal_map is under row-level
+-- security, and as mcp_readonly these would be checksums of one caller's rows.
 
 set timezone = 'UTC';
 
@@ -24,4 +27,8 @@ union all
 select 'time_entries',   count(*), md5(string_agg(t::text, '|' order by t.id)) from time_entries t
 union all
 select 'invoices',       count(*), md5(string_agg(t::text, '|' order by t.id)) from invoices t
+union all
+select 'principal_map',  count(*), md5(string_agg(t::text, '|' order by t.sub)) from principal_map t
+union all
+select 'engagement_access', count(*), md5(string_agg(t::text, '|' order by t.person_id, t.engagement_id)) from engagement_access t
 order by table_name;

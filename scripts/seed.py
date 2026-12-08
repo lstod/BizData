@@ -15,6 +15,12 @@ load on top of an existing schema instead.
 After the rows land, the scoring model in db/seeds/ and the health views in db/views/ are
 applied on every run. They are seed-independent reference objects, but the schema reset
 drops the views along with the tables they read, so reapplying is not optional.
+
+Per-caller scoping rides the same run, in this order: the access tables (db/access.sql)
+and their rows, the two roles, the row-level security policies (db/rls.sql), the read
+role's grants, then the scoring model, the definer functions (db/definer.sql) and the
+views. Policies and grants belong to tables, and the tables are recreated on every full
+seed, so none of it is a one-off.
 """
 
 from __future__ import annotations
@@ -28,22 +34,32 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from generator import COLUMNS, generate  # noqa: E402
-from writers import TABLE_ORDER, get_writer  # noqa: E402
+from generator import ACCESS_ATTRS, ACCESS_COLUMNS, COLUMNS, generate  # noqa: E402
+from writers import TABLE_ORDER, Writer, get_writer  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "db" / "schema.sql"
+ACCESS_PATH = REPO_ROOT / "db" / "access.sql"
+RLS_PATH = REPO_ROOT / "db" / "rls.sql"
+GRANTS_PATH = REPO_ROOT / "db" / "seeds" / "mcp_readonly.sql"
+
+# The local read role's password. Synthetic data on a laptop port, and the same string is
+# the default read DSN in server/db.py; on Aurora the role and its password are
+# scripts/bootstrap_aurora.py's, from Secrets Manager.
+LOCAL_READ_PASSWORD = "mcp_readonly"
 
 # Applied after the generated rows are in, in this order. The scoring model has to exist
-# before the views that read it, each view has to exist before the one that reads it, and
-# all of them have to be reapplied on every run because db/schema.sql drops the six tables
-# with CASCADE, which takes the views with them.
+# before the views that read it, the definer functions before the two views that call
+# them, each view before the one that reads it, and all of them have to be reapplied on
+# every run because db/schema.sql drops the six tables with CASCADE, which takes the views
+# with them.
 #
 # These are not generated data and do not depend on --seed. They are here rather than in
 # the README as five more psql lines because a database seeded without them is a database
 # where every step-3 tool fails on a missing relation.
 POST_LOAD_PATHS = (
     REPO_ROOT / "db" / "seeds" / "scoring_weights.sql",
+    REPO_ROOT / "db" / "definer.sql",
     REPO_ROOT / "db" / "views" / "portfolio_coverage_v1.sql",
     REPO_ROOT / "db" / "views" / "engagement_burn_v1.sql",
     REPO_ROOT / "db" / "views" / "engagement_financials_v1.sql",
@@ -88,6 +104,76 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def existing_roles(writer: Writer) -> set[str]:
+    rows = writer.query(
+        "select rolname from pg_roles where rolname in ('mcp_readonly', 'scope_definer')"
+    )
+    return {r["rolname"] for r in rows}
+
+
+def ensure_roles(writer: Writer) -> list[str]:
+    """Create the read role (locally) and the definer role (everywhere) if absent.
+
+    Existence is checked here rather than in a DO block, for the same reason
+    bootstrap_aurora.py does it: the splitter that feeds files to the Data API does not
+    parse dollar-quoted bodies. Roles are cluster-wide and outlive every reseed, so a
+    role that exists is left as it is.
+
+    Neither role is superuser or BYPASSRLS, and that is the property everything rests
+    on: either attribute skips row-level security even under FORCE.
+    """
+    present = existing_roles(writer)
+    created = []
+
+    if "mcp_readonly" not in present:
+        if writer.name != "local":
+            # On Aurora the role's password lives in Secrets Manager and only
+            # bootstrap_aurora.py handles it. Stopping here, before anything is dropped,
+            # beats a seed that dies at the first policy naming a role that is not there.
+            raise SystemExit(
+                "mcp_readonly does not exist on this cluster. Run "
+                "scripts/bootstrap_aurora.py first, then seed again."
+            )
+        writer.apply_sql(
+            f"create role mcp_readonly with login password '{LOCAL_READ_PASSWORD}' "
+            f"nosuperuser nobypassrls"
+        )
+        created.append("mcp_readonly")
+
+    if "scope_definer" not in present:
+        writer.apply_sql("create role scope_definer with nologin nosuperuser nobypassrls")
+        created.append("scope_definer")
+
+    if writer.name == "aws":
+        # The Aurora master is not a superuser. In PostgreSQL 16 giving a function to
+        # another owner needs membership in that role and the new owner's CREATE on the
+        # schema, so db/definer.sql's `alter function ... owner to` fails without both.
+        writer.apply_sql("grant scope_definer to current_user")
+        writer.apply_sql("grant create on schema public to scope_definer")
+
+    return created
+
+
+def grants_sql(writer: Writer) -> str:
+    """db/seeds/mcp_readonly.sql, filled in for whichever database and owner this is."""
+    row = writer.query("select current_database() as database, current_user as owner")[0]
+    return GRANTS_PATH.read_text().format(database=row["database"], owner=row["owner"])
+
+
+def require_full_seed(writer: Writer) -> None:
+    """--views-only re-applies the definer functions, which name both roles and read
+    engagement_access. On a database no full seed of this version has touched, say so
+    rather than fail on the first missing name."""
+    missing = sorted({"mcp_readonly", "scope_definer"} - existing_roles(writer))
+    if not writer.query("select to_regclass('public.engagement_access') is not null as ok")[0]["ok"]:
+        missing.append("engagement_access")
+    if missing:
+        raise SystemExit(
+            f"--views-only needs a database a full seed has prepared; missing "
+            f"{', '.join(missing)}. Run seed.py without --views-only first."
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
@@ -108,7 +194,19 @@ def main(argv: list[str] | None = None) -> int:
         # pushing forty thousand time entries back over the Data API to change nothing, which
         # is slow enough that it gets skipped, and a view that gets skipped is the deployment
         # gap step 6 already paid for once. `create or replace view` makes this idempotent.
-        if not args.views_only:
+        #
+        # It leaves the access tables, the roles and the policies alone: none of them is a
+        # view, and re-running them is a full seed's job.
+        applied: list[Path] = []
+        created: list[str] = []
+        if args.views_only:
+            require_full_seed(writer)
+        else:
+            # Roles are cluster-wide and depend on no table, so they are settled before
+            # anything is dropped. On Aurora that is also where a missing mcp_readonly
+            # stops the run, while the data is still intact.
+            created = ensure_roles(writer)
+
             if not args.no_schema:
                 writer.apply_sql(SCHEMA_PATH.read_text())
 
@@ -117,8 +215,22 @@ def main(argv: list[str] | None = None) -> int:
                 rows = getattr(portfolio, table)
                 counts[table] = writer.load(table, COLUMNS[table], rows)
 
+            # The access tables are created only now, after the rows they reference, and
+            # outside TABLE_ORDER, which stays the six generated tables.
+            writer.apply_sql(ACCESS_PATH.read_text())
+            for table, columns in ACCESS_COLUMNS.items():
+                rows = getattr(portfolio, ACCESS_ATTRS[table])
+                counts[table] = writer.load(table, columns, rows)
+
+            writer.apply_sql(RLS_PATH.read_text())
+            # Every seed, not just the first: `grant select on all tables` covers the
+            # tables that exist when it runs, and these were all just recreated.
+            writer.apply_sql(grants_sql(writer))
+            applied += [ACCESS_PATH, RLS_PATH, GRANTS_PATH]
+
         for path in POST_LOAD_PATHS:
             writer.apply_sql(path.read_text())
+        applied += POST_LOAD_PATHS
     finally:
         writer.close()
 
@@ -129,10 +241,12 @@ def main(argv: list[str] | None = None) -> int:
         print("views only, no rows loaded")
     else:
         print(f"window {portfolio.window_start} to {portfolio.window_end}")
-        for table in TABLE_ORDER:
-            print(f"  {table:<16} {counts[table]:>7,}")
-    for path in POST_LOAD_PATHS:
-        print(f"  applied          {path.relative_to(REPO_ROOT)}")
+        for table in (*TABLE_ORDER, *ACCESS_COLUMNS):
+            print(f"  {table:<17} {counts[table]:>7,}")
+    for role in created:
+        print(f"  created role      {role}")
+    for path in applied:
+        print(f"  applied           {path.relative_to(REPO_ROOT)}")
     print(f"generated in {generated - started:.1f}s, loaded in {loaded - generated:.1f}s")
 
     if args.mess_report:

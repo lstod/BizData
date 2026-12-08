@@ -16,16 +16,18 @@
 --
 -- Both laterals are correlated, so the burn view is scanned once. That is the whole
 -- reason for the shape.
+--
+-- The view runs as the caller (security_invoker), so invoices and engagements are the
+-- caller's. A client's payment history is not: it spans engagements other partners lead,
+-- and averaging only the caller's share would give the same engagement a different DSO,
+-- and a different health score, depending on who asked. client_paid therefore comes from
+-- client_payment_days() in db/definer.sql, which returns paid dates and days-to-pay for
+-- every paid invoice at the caller's clients, with no amounts or engagement ids.
 
-create or replace view engagement_financials_v1 as
+create or replace view engagement_financials_v1 with (security_invoker = true) as
 with client_paid as (
-    select
-        e.client_id,
-        i.paid_at,
-        (i.paid_at - i.issued_at) as days_to_pay
-    from invoices i
-    join engagements e on e.id = i.engagement_id
-    where i.status = 'paid'
+    select client_id, paid_at, days_to_pay
+    from client_payment_days()
 )
 
 select
