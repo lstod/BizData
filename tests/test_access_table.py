@@ -50,7 +50,7 @@ def test_engagement_access_follows_the_staffing(owner_conn):
 
     lead_rows = {(p, e) for p, e, role in rows if role == "lead"}
     assert lead_rows == {(p, e) for e, p in leads.items()}, "lead rows are not each engagement's first assignment"
-    assert Counter(e for _, e in lead_rows) == Counter(leads), "an engagement has more or fewer than one lead"
+    assert Counter(e for _, e in lead_rows) == Counter(leads.keys()), "an engagement has more or fewer than one lead"
 
     staff_rows = {(p, e) for p, e, role in rows if role == "staff"}
     assert staff_rows == pairs - lead_rows
