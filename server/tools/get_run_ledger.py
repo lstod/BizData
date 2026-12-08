@@ -56,7 +56,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from server import archive as archive_mod
-from server import db
+from server import caller, db
 from server.toollog import logged, new_run_id
 from server.tools.common import Response, as_period_start, month_end
 
@@ -289,10 +289,13 @@ def get_run_ledger(period: str, run_id: str | None = None) -> RunLedger:
     dated in March that arrives in September still moves the burn percentage on this
     period's deck.
 
+    This is a firm-level operation: a caller without firm-wide access is refused.
+
     Args:
         period: YYYY-MM, the period the pack covers.
         run_id: Groups this call with the rest of one run in the tool-call log.
     """
+    caller.require_firm_wide("get_run_ledger")
     period_start = as_period_start(period)
     period_end = month_end(period_start)
     period_label = f"{period_start:%Y-%m}"

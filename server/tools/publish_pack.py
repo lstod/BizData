@@ -43,7 +43,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from server import archive as archive_mod
-from server import build_info, db, runlog
+from server import build_info, caller, db, runlog
 from server.toollog import logged
 from server.tools.common import Response, as_period_start, month_end
 
@@ -329,7 +329,8 @@ def publish_pack(
     Do not call it with finalize until the uploads have succeeded: it refuses to write a
     ledger entry for a pack that is not there, and names the missing file when it does.
     Publish the workbook and the deck only — the log and the ledger are the server's own
-    record and are refused as uploads.
+    record and are refused as uploads. This is a firm-level operation: a caller without
+    firm-wide access is refused.
 
     Args:
         run_id: The run id used on every tool call in this run. It becomes the archive folder.
@@ -337,6 +338,7 @@ def publish_pack(
         artifacts: Bare filenames of the pack files to publish, .xlsx and .pptx.
         finalize: False to mint URLs, True to verify the uploads and close the run out.
     """
+    caller.require_firm_wide("publish_pack")
     _validate_run_id(run_id)
     names = _validate_filenames(artifacts)
     period_start = as_period_start(period)

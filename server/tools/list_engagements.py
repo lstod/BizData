@@ -221,6 +221,7 @@ def list_engagements(
     alongside the rows: blended margin, total hours, and movement against the prior month,
     all computed in SQL. Those figures are for the review's summary and its margin-by-client
     chart, and they are the only source for them — do not add up the rows to get them.
+    Portfolio totals are over the engagements this caller can see, not the whole firm.
 
     Args:
         as_of_date: ISO date. The month containing it is the period measured.
