@@ -302,7 +302,19 @@ class Portfolio:
     time_entries: list[tuple] = field(default_factory=list)
     invoices: list[tuple] = field(default_factory=list)
     mess: dict = field(default_factory=dict)
+    # Who may see what. Defaulted because other code builds a Portfolio from the six
+    # tables alone, and nothing about them depends on these.
+    access: list[tuple] = field(default_factory=list)
+    principals: list[tuple] = field(default_factory=list)
 
+
+# Service principals are not people: negative ids, no people row, so the people table and
+# its checksum are exactly what they were before access existed. engagement_access ties
+# role = 'service' to person_id < 0 with a check constraint.
+SERVICE_PRINCIPALS = (
+    ("ceval-reviewer", -1),
+    ("bizdata-checks", -2),
+)
 
 COLUMNS = {
     "clients": ("id", "name", "segment"),
@@ -317,6 +329,18 @@ COLUMNS = {
         "submitted_at",
     ),
     "invoices": ("id", "engagement_id", "period", "amount", "status", "issued_at", "paid_at"),
+}
+
+# Kept out of COLUMNS on purpose. Callers loop COLUMNS with getattr(portfolio, table) and
+# expect the six generated tables; these two are loaded after db/access.sql creates them,
+# and their rows live on the Portfolio under the attribute in ACCESS_ATTRS.
+ACCESS_COLUMNS = {
+    "principal_map": ("sub", "person_id", "kind"),
+    "engagement_access": ("person_id", "engagement_id", "role"),
+}
+ACCESS_ATTRS = {
+    "principal_map": "principals",
+    "engagement_access": "access",
 }
 
 
@@ -1296,6 +1320,37 @@ class _Builder:
         self.mess["slow_payer_client_id"] = slow_payer
         return rows
 
+    # -- access -------------------------------------------------------------------
+    #
+    # Read off the finished staffing with no draw on self.rng, so the six tables come out
+    # byte-identical whether or not anything below runs.
+
+    def _access_rows(self) -> list[tuple]:
+        """engagement_access: the synthetic stand-in for an HR sync of who is on what.
+
+        The lead cannot be recovered from the six tables, because it carries the lowest
+        weight and may file no time at all. It is recoverable from the assignments:
+        _build_assignments appends each engagement's lead before its team, so the first
+        assignment seen for an engagement is its lead.
+        """
+        led: set[int] = set()
+        roles: dict[tuple[int, int], str] = {}
+        for a in self.assignments:
+            role = "staff" if a.engagement_id in led else "lead"
+            led.add(a.engagement_id)
+            roles.setdefault((a.person_id, a.engagement_id), role)
+
+        rows = [(pid, eid, role) for (pid, eid), role in roles.items()]
+        for _, service_id in SERVICE_PRINCIPALS:
+            rows.extend((service_id, e.id, "service") for e in self.engagements)
+        return sorted(rows)
+
+    def _principal_rows(self) -> list[tuple]:
+        """principal_map: token subject to person, one per person plus the services."""
+        rows = [(f"person-{p.id}", p.id, "person") for p in self.people]
+        rows.extend((sub, pid, "service") for sub, pid in SERVICE_PRINCIPALS)
+        return rows
+
     # -- run ----------------------------------------------------------------------
 
     def run(self) -> Portfolio:
@@ -1347,6 +1402,8 @@ class _Builder:
         ]
         portfolio.invoices = invoice_rows
         portfolio.mess = self.mess
+        portfolio.access = self._access_rows()
+        portfolio.principals = self._principal_rows()
         return portfolio
 
 

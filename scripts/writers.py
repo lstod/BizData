@@ -38,6 +38,8 @@ TABLE_ORDER = (
 class Writer(Protocol):
     def apply_sql(self, sql: str) -> None: ...
 
+    def query(self, sql: str) -> list[dict]: ...
+
     def load(self, table: str, columns: Sequence[str], rows: Iterable[tuple]) -> int: ...
 
     def close(self) -> None: ...
@@ -62,6 +64,20 @@ class LocalWriter:
         with self.conn.cursor() as cur:
             cur.execute(sql)
         self.conn.commit()
+
+    def query(self, sql: str) -> list[dict]:
+        """Rows as dicts, for the catalog checks seed.py makes before creating roles.
+
+        No parameters: the only callers ask about fixed role and table names, and taking
+        none keeps both writers to one statement form.
+        """
+        from psycopg.rows import dict_row
+
+        with self.conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(sql)
+            rows = cur.fetchall()
+        self.conn.commit()
+        return rows
 
     def load(self, table: str, columns: Sequence[str], rows: Iterable[tuple]) -> int:
         collist = ", ".join(columns)
@@ -117,6 +133,9 @@ class AwsWriter:
 
         for statement in split_statements(sql):
             self.api.execute(statement)
+
+    def query(self, sql: str) -> list[dict]:
+        return self.api.query(sql)
 
     def column_types(self, table: str) -> dict[str, str]:
         """``column_name -> udt_name`` for one table, read from the live database."""
