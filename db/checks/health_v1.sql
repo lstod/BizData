@@ -1,6 +1,9 @@
 -- Step 2's Done-when conditions, as assertions.
 --
---   psql "$BIZDATA_DSN" -f db/checks/health_v1.sql
+--   PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/health_v1.sql
+--
+-- The caller is not optional. Coverage and DSO come through definer functions that fail
+-- closed without one, even for the owner, and -2 is the bizdata-checks service principal.
 --
 -- Six rows out, every ok column true.
 --

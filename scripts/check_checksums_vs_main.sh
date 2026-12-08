@@ -23,7 +23,9 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DSN=${BIZDATA_DSN:-postgresql://bizdata:bizdata@localhost:5433/bizdata}
 PY=${PYTHON:-$REPO/.venv/bin/python}
 MAIN_REF=${MAIN_REF:-db98e8e}
-MAIN_DIR=${MAIN_DIR:-/tmp/bizdata-main}
+MAIN_DIR=${BIZDATA_MAIN_DIR:-/tmp/bizdata-main}
+# Removed and re-extracted on every run, so it must be a scratch path.
+case "$MAIN_DIR" in /tmp/bizdata-*) ;; *) echo "BIZDATA_MAIN_DIR must be under /tmp/bizdata-*, got $MAIN_DIR" >&2; exit 2 ;; esac
 PERIOD=2026-08
 SEEDS=${SEEDS:-"42 43 9001 9002 9003 9004 9005 9006 9007 9008 9009 9010 9011 9012 9013 9014 9015"}
 WORK=$(mktemp -d /tmp/bizdata-checksums.XXXXXX)

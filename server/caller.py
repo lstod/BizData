@@ -110,16 +110,6 @@ def record(person_id: int | None, kind: str | None) -> None:
             holder["caller_kind"] = kind
 
 
-def last() -> dict[str, Any]:
-    """The caller most recently resolved in this tool call, or else this request.
-
-    Keyed by the log field names. Both None when nothing has been resolved, which is also
-    what an unknown subject and no subject resolve to.
-    """
-    holder = _call.get() or _request.get()
-    return dict(holder) if holder is not None else _blank()
-
-
 def require_firm_wide(tool: str) -> None:
     """Refuse unless the caller is a service principal. Called first by firm-level tools.
 
