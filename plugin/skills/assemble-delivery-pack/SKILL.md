@@ -76,39 +76,36 @@ says.
 
 **3. Apply the coverage rule.** See the next section. It changes how everything below is reported.
 
-**4. Choose what to examine. There are six triggers, and you must write out all six lists before
+**4. Choose what to examine. There are five triggers, and you must write out all five lists before
 calling anything.**
 
-Go through the `list_engagements` rows once and collect these six sets of `engagement_id`. Write
+Go through the `list_engagements` rows once and collect these five sets of `engagement_id`. Write
 each one out, by name, even when it is empty:
 
 ```
 A  burn_pct > 70
 B  health_band is not "green"
-C  person_concentration_pct > 70
-D  end_date on or before period_end
-E  days_since_last_entry >= 14
-F  margin_pct < 15
+C  end_date on or before period_end
+D  days_since_last_entry >= 14
+E  margin_pct < 15
 ```
 
-Then examine the **union** of A, B, C, D, E and F: `get_engagement_burn` and `get_financials`,
+Then examine the **union** of A, B, C, D and E: `get_engagement_burn` and `get_financials`,
 once each, for every id in it.
 
 **Do not shortcut this to A and B.** That is the natural filter, it is the one most delivery
 reviews use, and it is wrong. An engagement can be comfortably inside its ceiling and in the green
-band while one person is 85% of its delivery, while its contract has already ended, while nobody
-has logged time against it for a month, or while it loses money on every hour. Burn expresses none
-of those four.
+band while its contract has already ended, while nobody has logged time against it for a month, or
+while it loses money on every hour. Burn expresses none of those three.
 
-C through F all exist for the same reason and each was added after a run missed something real. C
-and D came from step 6, where a burn-threshold fan-out never examined the concentrated engagement
-or the one that had already ended. E and F came from step 8, where the escalation policy could not
-flag a silent engagement or a fixed-fee engagement under water, because the detail call that would
-have proved it was the call this filter had declined to make. On six of the seventeen fixture seeds
-those two engagements sat in the green band, under 70% burn, with a live contract, and were
-invisible.
+C through E all exist for the same reason and each was added after a run missed something real. C
+came from step 6, where a burn-threshold fan-out never examined the engagement that had already
+ended. D and E came from step 8, where the escalation policy could not flag a silent engagement or
+a fixed-fee engagement under water, because the detail call that would have proved it was the call
+this filter had declined to make. On six of the seventeen fixture seeds those two engagements sat
+in the green band, under 70% burn, with a live contract, and were invisible.
 
-Every one of these six is a column on the `list_engagements` row precisely so that you never need
+Every one of these five is a column on the `list_engagements` row precisely so that you never need
 a tool call to evaluate it. **The filter can only fire on what the triage row carries**, which is
 why the row carries them.
 
