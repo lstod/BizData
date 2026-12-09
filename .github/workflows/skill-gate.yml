@@ -1,0 +1,325 @@
+# The skill gate: a Skill pull request is decided by Ceval's pre-registered rule
+# (lstod/Ceval, eval/prereg.yaml, tag ceval-prereg), pinned in .github/ceval-pin.
+#
+# No BizData Python from the PR head runs here. Both arms run against the base commit's
+# worktree (bizdata-base); the head contributes only the bytes of four prompt files, read
+# with git show and written as a Ceval overlay. Values derived from the PR reach shell
+# scripts through env, never through expression interpolation.
+
+name: skill-gate
+
+on: pull_request
+
+jobs:
+  skill-gate:
+    name: skill-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: skill-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
+    services:
+      postgres:
+        image: postgres:16.10
+        env:
+          POSTGRES_USER: bizdata
+          POSTGRES_PASSWORD: bizdata
+          POSTGRES_DB: bizdata
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U bizdata -d bizdata"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BIZDATA_DSN: postgresql://bizdata:bizdata@localhost:5433/bizdata
+      BIZDATA_READ_DSN: postgresql://mcp_readonly:mcp_readonly@localhost:5433/bizdata
+      PYTHONUTF8: "1"
+
+    steps:
+      - id: checkout
+        name: checkout
+        uses: actions/checkout@v4
+        with:
+          path: bizdata
+          fetch-depth: 0
+
+      - id: scope
+        name: scope
+        run: |
+          set -euo pipefail
+          if ! files=$(git -C bizdata -c core.quotePath=false diff --name-only HEAD^1 HEAD) || [ -z "${files}" ]; then
+            echo "could not determine changed files; failing closed"
+            exit 1
+          fi
+          skills=false
+          gate=false
+          other=()
+          while IFS= read -r f; do
+            case "${f}" in
+              plugin/skills/*) skills=true ;;
+              .github/*) gate=true ;;
+              plugin/.claude-plugin/*|.claude-plugin/*|docs/*|tests/*) ;;
+              */*) other+=("${f}") ;;
+              *.md) ;;
+              *) other+=("${f}") ;;
+            esac
+          done <<< "${files}"
+          joined=$(IFS=,; echo "${other[*]:-}")
+          echo "changed: $(echo "${files}" | wc -l) file(s); skills=${skills} gate=${gate} other=${joined}"
+          {
+            echo "skills=${skills}"
+            echo "gate=${gate}"
+            echo "other=${joined}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - id: refuse
+        name: refuse
+        if: steps.scope.outputs.skills == 'true' && (steps.scope.outputs.gate == 'true' || steps.scope.outputs.other != '')
+        env:
+          OTHER: ${{ steps.scope.outputs.other }}
+        run: |
+          set -euo pipefail
+          gate_files=$(git -C bizdata -c core.quotePath=false diff --name-only HEAD^1 HEAD -- .github)
+          listed=$(printf '%s\n%s\n' "${gate_files}" "${OTHER//,/$'\n'}" | sed '/^$/d' | paste -sd, - | sed 's/,/, /g')
+          echo "this PR changes a Skill together with ${listed}; split it so the gate measures one thing"
+          exit 1
+
+      - id: early
+        name: early
+        if: steps.scope.outputs.skills != 'true' && steps.scope.outputs.gate != 'true'
+        run: |
+          echo "no Skill changed: skill-gate passes without a sweep"
+
+      - id: pin
+        name: pin
+        if: steps.scope.outputs.skills == 'true' || steps.scope.outputs.gate == 'true'
+        env:
+          SKILLS: ${{ steps.scope.outputs.skills }}
+        run: |
+          set -euo pipefail
+          valid() {
+            [ -s "$1" ] || return 1
+            for k in ceval_commit prereg_tag_commit prereg_blob; do
+              grep -qE "^${k}=[0-9a-f]{40}$" "$1" || return 1
+            done
+            grep -qE '^prereg_version=[0-9]+$' "$1" && grep -qE '^prereg_tag=ceval-prereg(-v[0-9]+)?$' "$1"
+          }
+          field() { sed -n "s/^$2=//p" "$1"; }
+          mkdir -p "${RUNNER_TEMP}/skill-gate"
+          base="${RUNNER_TEMP}/skill-gate/base-pin"
+          if git -C bizdata cat-file -e HEAD^1:.github/ceval-pin 2>/dev/null; then
+            git -C bizdata show HEAD^1:.github/ceval-pin > "${base}"
+            echo "base_pin=${base}" >> "${GITHUB_OUTPUT}"
+          fi
+          if [ "${SKILLS}" = true ]; then
+            if ! valid "${base}"; then
+              echo "no valid Ceval pin: the base commit's .github/ceval-pin is missing or malformed"
+              exit 1
+            fi
+            {
+              echo "ceval_ref=$(field "${base}" ceval_commit)"
+              echo "prereg_tag_commit=$(field "${base}" prereg_tag_commit)"
+              echo "prereg_blob=$(field "${base}" prereg_blob)"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            head=bizdata/.github/ceval-pin
+            if [ ! -s "${head}" ] || ! grep -qE '^ceval_commit=[0-9a-f]{40}$' "${head}"; then
+              echo "no valid Ceval pin: this PR's .github/ceval-pin is missing or has no ceval_commit"
+              exit 1
+            fi
+            echo "ceval_ref=$(field "${head}" ceval_commit)" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - id: ceval
+        name: ceval
+        if: steps.scope.outputs.skills == 'true' || steps.scope.outputs.gate == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: lstod/Ceval
+          ref: ${{ steps.pin.outputs.ceval_ref }}
+          path: ceval
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A uses: step cannot also run a command, so the pip install that follows setup-python
+      # is the first command of checkpin and of shas, the two steps that can come next.
+      - id: python
+        name: python
+        if: steps.scope.outputs.skills == 'true' || steps.scope.outputs.gate == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ceval/requirements.txt
+
+      - id: checkpin
+        name: checkpin
+        if: steps.scope.outputs.gate == 'true' && steps.scope.outputs.skills != 'true'
+        env:
+          BASE_PIN: ${{ steps.pin.outputs.base_pin }}
+        run: |
+          set -euo pipefail
+          python -m pip install -r ceval/requirements.txt
+          out="${RUNNER_TEMP}/skill-gate/check-pin.json"
+          if [ -n "${BASE_PIN}" ]; then
+            python ceval/scripts/decide.py check-pin --base-pin "${BASE_PIN}" --head-pin bizdata/.github/ceval-pin --out "${out}"
+          else
+            python ceval/scripts/decide.py check-pin --head-pin bizdata/.github/ceval-pin --out "${out}"
+          fi
+
+      - id: shas
+        name: shas
+        if: steps.scope.outputs.skills == 'true'
+        env:
+          CEVAL_REF: ${{ steps.pin.outputs.ceval_ref }}
+          PREREG_BLOB: ${{ steps.pin.outputs.prereg_blob }}
+        run: |
+          set -euo pipefail
+          python -m pip install -r ceval/requirements.txt
+          git -C bizdata worktree add --detach ../bizdata-base HEAD^1
+          if ! base=$(python ceval/scripts/skill_files_sha.py --repo bizdata --ref HEAD^1) \
+             || ! head=$(python ceval/scripts/skill_files_sha.py --repo bizdata --ref HEAD); then
+            echo "refused: one of the four prompt files is missing; the triage gate cannot measure a deleted or renamed prompt file"
+            exit 1
+          fi
+          runtime=$(git -C bizdata rev-parse HEAD^1:server HEAD^1:db HEAD^1:scripts HEAD^1:requirements.txt | sha256sum | cut -d' ' -f1)
+          key=$(printf 'ceval=%s\nprereg_blob=%s\nbase_runtime=%s\nbase_files=%s\nhead_files=%s\n' \
+            "${CEVAL_REF}" "${PREREG_BLOB}" "${runtime}" "${base}" "${head}" | sha256sum | cut -d' ' -f1)
+          if [ "${base}" != "${head}" ]; then covered=true; else covered=false; fi
+          echo "base ${base}, head ${head}, covered ${covered}, key ${key}"
+          {
+            echo "base=${base}"
+            echo "head=${head}"
+            echo "covered=${covered}"
+            echo "key=${key}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - id: notcovered
+        name: notcovered
+        if: steps.shas.outputs.covered == 'false'
+        env:
+          FILES_SHA: ${{ steps.shas.outputs.base }}
+          KEY: ${{ steps.shas.outputs.key }}
+          TAG_COMMIT: ${{ steps.pin.outputs.prereg_tag_commit }}
+          PREREG_BLOB: ${{ steps.pin.outputs.prereg_blob }}
+        run: |
+          BIZDATA_ROOT=bizdata-base python ceval/scripts/decide.py not-covered --files-sha "${FILES_SHA}" --key "${KEY}" \
+            --expect-prereg-tag-commit "${TAG_COMMIT}" --expect-prereg-blob "${PREREG_BLOB}" \
+            --out "${RUNNER_TEMP}/skill-gate/decision.json"
+
+      - id: attempt
+        name: attempt
+        if: steps.shas.outputs.covered == 'true'
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ "${RUN_ATTEMPT}" -gt 1 ]; then
+            echo "re-runs are not allowed; push a commit"
+            exit 1
+          fi
+
+      - id: prior
+        name: prior
+        if: steps.shas.outputs.covered == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.shas.outputs.key }}
+        run: |
+          set -euo pipefail
+          mkdir -p prior
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=skill-gate-${KEY}&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"' > prior-artifacts.txt
+          while read -r id run; do
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "prior-${id}.zip"
+            mkdir -p "prior/${run}"
+            unzip -q -o "prior-${id}.zip" -d "prior/${run}"
+            rm "prior-${id}.zip"
+          done < prior-artifacts.txt
+          echo "$(wc -l < prior-artifacts.txt) earlier decision artifact(s) for this content"
+          python ceval/scripts/decide.py prior --key "${KEY}" --dir prior
+
+      - id: fork
+        name: fork
+        if: steps.shas.outputs.covered == 'true'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+            echo "Skill PRs from forks get no secret; re-push from a branch in lstod/BizData"
+            exit 1
+          fi
+
+      - id: secret
+        name: secret
+        if: steps.shas.outputs.covered == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY}" ]; then
+            echo "ANTHROPIC_API_KEY secret missing"
+            exit 1
+          fi
+
+      - id: overlay
+        name: overlay
+        if: steps.shas.outputs.covered == 'true'
+        run: |
+          set -euo pipefail
+          if [ -e ceval/variants/pr-base ]; then
+            echo "ceval/variants/pr-base exists; the baseline arm must run the base Skills with no overlay"
+            exit 1
+          fi
+          python ceval/scripts/skill_files_sha.py --repo bizdata --ref HEAD --write-overlay ceval/variants/pr-head
+
+      - id: bridge
+        name: bridge
+        if: steps.shas.outputs.covered == 'true'
+        run: BIZDATA_ROOT=bizdata-base python ceval/scripts/check_bridge.py --no-provider
+
+      - id: sweep
+        name: sweep
+        if: steps.shas.outputs.covered == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set +e
+          BIZDATA_ROOT=bizdata-base python ceval/scripts/sweep.py --mode triage --variants pr-base pr-head 2>&1 | tee sweep.log
+          echo "status=${PIPESTATUS[0]}" >> "${GITHUB_OUTPUT}"
+          exit 0
+
+      - id: decide
+        name: decide
+        if: ${{ !cancelled() && steps.sweep.outcome == 'success' }}
+        env:
+          STATUS: ${{ steps.sweep.outputs.status }}
+          KEY: ${{ steps.shas.outputs.key }}
+          BASE_SHA: ${{ steps.shas.outputs.base }}
+          HEAD_SHA: ${{ steps.shas.outputs.head }}
+          TAG_COMMIT: ${{ steps.pin.outputs.prereg_tag_commit }}
+          PREREG_BLOB: ${{ steps.pin.outputs.prereg_blob }}
+        run: |
+          BIZDATA_ROOT=bizdata-base python ceval/scripts/decide.py decide --baseline pr-base --variant pr-head --ci \
+            --key "${KEY}" --sweep-status "${STATUS}" --sweep-log sweep.log \
+            --expect-files-sha "baseline=${BASE_SHA}" --expect-files-sha "variant=${HEAD_SHA}" \
+            --expect-prereg-tag-commit "${TAG_COMMIT}" --expect-prereg-blob "${PREREG_BLOB}" \
+            --out "${RUNNER_TEMP}/skill-gate/decision.json"
+
+      - id: upload
+        name: upload
+        if: ${{ always() && (steps.decide.outcome == 'success' || steps.decide.outcome == 'failure' || steps.notcovered.outcome != 'skipped') && steps.shas.outputs.key != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: skill-gate-${{ steps.shas.outputs.key }}
+          retention-days: 90
+          path: |
+            ${{ runner.temp }}/skill-gate/decision.json
+            ${{ runner.temp }}/skill-gate/scores-*.jsonl
+            sweep.log
+            ceval/runs/pr-base/**
+            ceval/runs/pr-head/**
+            ceval/variants/pr-head/**
