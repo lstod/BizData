@@ -490,6 +490,43 @@ revisions from one client** — `2025-11-25` and `2026-07-28`, interleaved, plus
 carrying no version at all. A server strict about a single revision would not fail at registration,
 which is where you would look. It would fail intermittently.
 
+## The skill gate
+
+Every pull request runs one required check, `skill-gate`
+([`.github/workflows/skill-gate.yml`](.github/workflows/skill-gate.yml)). When a pull request
+changes what a Skill says, the check runs Ceval's triage A/B on it: the base's Skills against the
+head's, 15 seeds each, 30 Sonnet 5.5 runs. It decides with the rule Ceval registered before any of
+those results existed. The rule, its power, and what it cannot see are in
+[Ceval's README](https://github.com/lstod/Ceval#the-skill-gate).
+
+No BizData Python from the pull request runs. Both arms run on the base commit's server, data and
+scripts; the head contributes only the bytes of four prompt files:
+`plugin/skills/{assemble-delivery-pack,house-format,scope-escalation}/SKILL.md` and
+`plugin/skills/house-format/assets/self-check.md`. Which Ceval commit and which rule apply is
+pinned in `.github/ceval-pin`, read from the base. The workflow file itself is the pull request's
+own, so a pull request can change what the check does; that is a residual risk, stated in
+[Ceval's README](https://github.com/lstod/Ceval#residual-risks).
+
+- **No Skill change.** The check passes without a sweep.
+- **Not covered.** If Skill files changed but the four prompt files are byte-identical (a bundled
+  script, say), the check passes as "not covered by the triage gate", at no cost.
+- **Refused.** A Skill change may ship only with `plugin/.claude-plugin/`, `.claude-plugin/`,
+  `docs/`, `tests/` and top-level `*.md` files. Anything else, including any `.github/` file, makes
+  the check red with the paths named. Land runtime changes in their own pull request first; the
+  Skill is then measured against them. A deleted or renamed prompt file is also red.
+- **Forks.** A Skill pull request from a fork gets no API key and is red. Push the branch to
+  `lstod/BizData` instead.
+- **Re-runs.** Re-running a workflow run is red. Content that has already failed stays red, because
+  every decision is kept for 90 days as the artifact `skill-gate-<key>`, keyed on the content.
+  Push a change, not a retry.
+- **Pin bumps.** A pull request that changes `.github/` and no Skill runs `check-pin`, at no cost: the
+  pinned Ceval commit must be on Ceval's `main`, and a new rule needs a higher version, a new tag,
+  and the old tag where it was. On such a pull request, `check-pin` runs from the Ceval commit the
+  head's pin names, not the base's.
+
+Cost, planned rather than measured: about $2-3 and 15-25 Actions minutes per covered Skill pull
+request. The local Sonnet 5.5 calibration of the same 30 runs cost $1.61 and took 287 s.
+
 ## Layout
 
 ```
@@ -511,6 +548,9 @@ server/
   archive.py              a directory, or the S3 bucket the runs land in
   runlog.py               an in-process buffer, or CloudWatch Logs
   tools/                  the four read tools, plus get_run_ledger and publish_pack
+.github/
+  workflows/skill-gate.yml  the required check on every pull request
+  ceval-pin               the Ceval commit and pre-registered rule the check uses
 .claude-plugin/
   marketplace.json        this repository, acting as its own plugin marketplace
 plugin/                   the plugin root; installs as a unit
