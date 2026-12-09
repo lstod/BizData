@@ -102,14 +102,17 @@ jobs:
           SKILLS: ${{ steps.scope.outputs.skills }}
         run: |
           set -euo pipefail
-          valid() {
-            [ -s "$1" ] || return 1
-            for k in ceval_commit prereg_tag_commit prereg_blob; do
-              grep -qE "^${k}=[0-9a-f]{40}$" "$1" || return 1
-            done
-            grep -qE '^prereg_version=[0-9]+$' "$1" && grep -qE '^prereg_tag=ceval-prereg(-v[0-9]+)?$' "$1"
+          sha='[0-9a-f]{40}'
+          # The value of the one line KEY=... in FILE, if it matches the whole of REGEX. A missing
+          # or repeated key fails, so nothing read from a pin can add or override an output.
+          value() {
+            local file=$1 key=$2 regex=$3 v
+            [ -s "${file}" ] || return 1
+            [ "$(grep -c "^${key}=" "${file}")" = 1 ] || return 1
+            v=$(grep -m1 "^${key}=" "${file}" | cut -d= -f2-)
+            printf '%s\n' "${v}" | grep -qxE "${regex}" || return 1
+            printf '%s' "${v}"
           }
-          field() { sed -n "s/^$2=//p" "$1"; }
           mkdir -p "${RUNNER_TEMP}/skill-gate"
           base="${RUNNER_TEMP}/skill-gate/base-pin"
           if git -C bizdata cat-file -e HEAD^1:.github/ceval-pin 2>/dev/null; then
@@ -117,22 +120,25 @@ jobs:
             echo "base_pin=${base}" >> "${GITHUB_OUTPUT}"
           fi
           if [ "${SKILLS}" = true ]; then
-            if ! valid "${base}"; then
+            if ! ref=$(value "${base}" ceval_commit "${sha}") \
+               || ! tag_commit=$(value "${base}" prereg_tag_commit "${sha}") \
+               || ! blob=$(value "${base}" prereg_blob "${sha}") \
+               || ! value "${base}" prereg_version '[0-9]+' > /dev/null \
+               || ! value "${base}" prereg_tag 'ceval-prereg(-v[0-9]+)?' > /dev/null; then
               echo "no valid Ceval pin: the base commit's .github/ceval-pin is missing or malformed"
               exit 1
             fi
             {
-              echo "ceval_ref=$(field "${base}" ceval_commit)"
-              echo "prereg_tag_commit=$(field "${base}" prereg_tag_commit)"
-              echo "prereg_blob=$(field "${base}" prereg_blob)"
+              echo "ceval_ref=${ref}"
+              echo "prereg_tag_commit=${tag_commit}"
+              echo "prereg_blob=${blob}"
             } >> "${GITHUB_OUTPUT}"
           else
-            head=bizdata/.github/ceval-pin
-            if [ ! -s "${head}" ] || ! grep -qE '^ceval_commit=[0-9a-f]{40}$' "${head}"; then
-              echo "no valid Ceval pin: this PR's .github/ceval-pin is missing or has no ceval_commit"
+            if ! ref=$(value bizdata/.github/ceval-pin ceval_commit "${sha}"); then
+              echo "no valid Ceval pin: this PR's .github/ceval-pin is missing or has no single valid ceval_commit"
               exit 1
             fi
-            echo "ceval_ref=$(field "${head}" ceval_commit)" >> "${GITHUB_OUTPUT}"
+            echo "ceval_ref=${ref}" >> "${GITHUB_OUTPUT}"
           fi
 
       - id: ceval
