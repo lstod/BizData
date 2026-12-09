@@ -121,3 +121,4 @@ writes a sentence saying so.
 Resist raising a flag because an engagement was examined. `assemble-delivery-pack` examines on four
 triggers deliberately wider than this skill's, so that nothing is invisible at triage. Most of what
 it surfaces is fine.
+Most of what it surfaces should come back unflagged, and that is the expected outcome.

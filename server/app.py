@@ -32,6 +32,7 @@ The import to watch: ``MCPServer`` from ``mcp.server.mcpserver``. ``FastMCP`` fr
 
 from __future__ import annotations
 
+# The server reads its configuration from the environment at import; see server/db.py.
 import sys
 
 from mcp.server.mcpserver import MCPServer
