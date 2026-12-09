@@ -64,7 +64,7 @@ except ModuleNotFoundError:  # pragma: no cover - the sandbox check, see the not
 
 
 # The house format's palette. Muted on purpose — a partner deck that colours its own numbers
-# is making an argument, and the numbers are supposed to make it.
+# is making an argument, and the numbers are meant to make it.
 INK = RGBColor(0x1F, 0x25, 0x2B)
 MUTED = RGBColor(0x5B, 0x66, 0x70)
 RULE = RGBColor(0xD5, 0xDB, 0xE0)
