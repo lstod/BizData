@@ -516,16 +516,21 @@ own, so a pull request can change what the check does; that is a residual risk, 
   Skill is then measured against them. A deleted or renamed prompt file is also red.
 - **Forks.** A Skill pull request from a fork gets no API key and is red. Push the branch to
   `lstod/BizData` instead.
-- **Re-runs.** Re-running a workflow run is red. Content that has already failed stays red, because
-  every decision is kept for 90 days as the artifact `skill-gate-<key>`, keyed on the content.
-  Push a change, not a retry.
+- **Re-runs.** Re-running a workflow run is red. Content that has already failed stays red: every
+  decision is kept for 90 days as the artifact `skill-gate-<key>`, keyed on the content, and a
+  fired decision is found in the earlier run's artifact or its job log, because a re-run deletes
+  artifacts ([`.github/skill-gate-prior.sh`](.github/skill-gate-prior.sh)). Push a change, not a
+  retry.
 - **Pin bumps.** A pull request that changes `.github/` and no Skill runs `check-pin`, at no cost: the
   pinned Ceval commit must be on Ceval's `main`, and a new rule needs a higher version, a new tag,
   and the old tag where it was. On such a pull request, `check-pin` runs from the Ceval commit the
   head's pin names, not the base's.
 
-Cost, planned rather than measured: about $2-3 and 15-25 Actions minutes per covered Skill pull
-request. The local Sonnet 5.5 calibration of the same 30 runs cost $1.61 and took 287 s.
+Cost, measured: about $1.60 and 6 Actions minutes per covered Skill pull request. The red proof
+([#6](https://github.com/lstod/BizData/pull/6)) cost $1.60014 in 5.8 minutes, and the green one
+([#9](https://github.com/lstod/BizData/pull/9)) $1.600446 in 5.9 minutes. A pull request decided
+without a sweep costs nothing and takes 0.4-1.1 minutes. Every proof run, with its minutes, is in
+[Ceval's `proof-prs.md`](https://github.com/lstod/Ceval/blob/main/docs/evidence/skill-gate/proof-prs.md).
 
 ## Layout
 
