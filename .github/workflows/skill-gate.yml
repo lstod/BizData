@@ -52,7 +52,7 @@ jobs:
         name: scope
         run: |
           set -euo pipefail
-          if ! files=$(git -C bizdata -c core.quotePath=false diff --name-only HEAD^1 HEAD) || [ -z "${files}" ]; then
+          if ! files=$(git -C bizdata -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD) || [ -z "${files}" ]; then
             echo "could not determine changed files; failing closed"
             exit 1
           fi
@@ -84,7 +84,7 @@ jobs:
           OTHER: ${{ steps.scope.outputs.other }}
         run: |
           set -euo pipefail
-          gate_files=$(git -C bizdata -c core.quotePath=false diff --name-only HEAD^1 HEAD -- .github)
+          gate_files=$(git -C bizdata -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD -- .github)
           listed=$(printf '%s\n%s\n' "${gate_files}" "${OTHER//,/$'\n'}" | sed '/^$/d' | paste -sd, - | sed 's/,/, /g')
           echo "this PR changes a Skill together with ${listed}; split it so the gate measures one thing"
           exit 1
