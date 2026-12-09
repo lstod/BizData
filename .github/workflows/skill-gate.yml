@@ -235,19 +235,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ steps.shas.outputs.key }}
-        run: |
-          set -euo pipefail
-          mkdir -p prior
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=skill-gate-${KEY}&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"' > prior-artifacts.txt
-          while read -r id run; do
-            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "prior-${id}.zip"
-            mkdir -p "prior/${run}"
-            unzip -q -o "prior-${id}.zip" -d "prior/${run}"
-            rm "prior-${id}.zip"
-          done < prior-artifacts.txt
-          echo "$(wc -l < prior-artifacts.txt) earlier decision artifact(s) for this content"
-          python ceval/scripts/decide.py prior --key "${KEY}" --dir prior
+          RUN_ID: ${{ github.run_id }}
+        run: bash bizdata/.github/skill-gate-prior.sh
 
       - id: fork
         name: fork
