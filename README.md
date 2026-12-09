@@ -499,11 +499,13 @@ head's, 15 seeds each, 30 Sonnet 5.5 runs. It decides with the rule Ceval regist
 those results existed. The rule, its power, and what it cannot see are in
 [Ceval's README](https://github.com/lstod/Ceval#the-skill-gate).
 
-No code from the pull request runs. Both arms run on the base commit's server, data and scripts;
-the head contributes only the bytes of four prompt files:
+No BizData Python from the pull request runs. Both arms run on the base commit's server, data and
+scripts; the head contributes only the bytes of four prompt files:
 `plugin/skills/{assemble-delivery-pack,house-format,scope-escalation}/SKILL.md` and
 `plugin/skills/house-format/assets/self-check.md`. Which Ceval commit and which rule apply is
-pinned in `.github/ceval-pin`, read from the base.
+pinned in `.github/ceval-pin`, read from the base. The workflow file itself is the pull request's
+own, so a pull request can change what the check does; that is a residual risk, stated in
+[Ceval's README](https://github.com/lstod/Ceval#residual-risks).
 
 - **No Skill change.** The check passes without a sweep.
 - **Not covered.** If Skill files changed but the four prompt files are byte-identical (a bundled
@@ -519,7 +521,8 @@ pinned in `.github/ceval-pin`, read from the base.
   Push a change, not a retry.
 - **Pin bumps.** A pull request that changes `.github/` and no Skill runs `check-pin`, at no cost: the
   pinned Ceval commit must be on Ceval's `main`, and a new rule needs a higher version, a new tag,
-  and the old tag where it was.
+  and the old tag where it was. On such a pull request, `check-pin` runs from the Ceval commit the
+  head's pin names, not the base's.
 
 Cost, planned rather than measured: about $2-3 and 15-25 Actions minutes per covered Skill pull
 request. The local Sonnet 5.5 calibration of the same 30 runs cost $1.61 and took 287 s.
