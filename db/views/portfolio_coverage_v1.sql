@@ -41,4 +41,4 @@ select
     pct_active_reporting,
     firm_wide_gap
 from firm_coverage_weeks()
-where nullif(current_setting('app.person_id', true), '') is not null;
+where (select current_person()) is not null;
