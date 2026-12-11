@@ -16,11 +16,13 @@ After the rows land, the scoring model in db/seeds/ and the health views in db/v
 applied on every run. They are seed-independent reference objects, but the schema reset
 drops the views along with the tables they read, so reapplying is not optional.
 
-Per-caller scoping rides the same run, in this order: the access tables (db/access.sql)
-and their rows, the two roles, the row-level security policies (db/rls.sql), the read
-role's grants, then the scoring model, the definer functions (db/definer.sql) and the
-views. Policies and grants belong to tables, and the tables are recreated on every full
-seed, so none of it is a one-off.
+Per-caller scoping rides the same run, in this order: the three roles, the access tables
+(db/access.sql) and their rows, the caller's verification (db/caller.sql) and, locally,
+the dev key, the row-level security policies (db/rls.sql), the read role's grants, then
+the scoring model, the definer functions (db/definer.sql) and the views. Policies and
+grants belong to tables, and the tables are recreated on every full seed, so none of it is
+a one-off. The one exception is the key table in caller_auth, which persists: a reseed
+must never be the thing that loses a production key.
 """
 
 from __future__ import annotations
@@ -33,13 +35,18 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The repository root too, for server.signer: the dev key is defined there and only there.
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from generator import ACCESS_ATTRS, ACCESS_COLUMNS, COLUMNS, generate  # noqa: E402
 from writers import TABLE_ORDER, Writer, get_writer  # noqa: E402
 
+from server import signer  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "db" / "schema.sql"
 ACCESS_PATH = REPO_ROOT / "db" / "access.sql"
+CALLER_PATH = REPO_ROOT / "db" / "caller.sql"
 RLS_PATH = REPO_ROOT / "db" / "rls.sql"
 GRANTS_PATH = REPO_ROOT / "db" / "seeds" / "mcp_readonly.sql"
 
@@ -106,21 +113,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def existing_roles(writer: Writer) -> set[str]:
     rows = writer.query(
-        "select rolname from pg_roles where rolname in ('mcp_readonly', 'scope_definer')"
+        "select rolname from pg_roles "
+        "where rolname in ('mcp_readonly', 'scope_definer', 'caller_verifier')"
     )
     return {r["rolname"] for r in rows}
 
 
 def ensure_roles(writer: Writer) -> list[str]:
-    """Create the read role (locally) and the definer role (everywhere) if absent.
+    """Create the read role (locally) and the two definer roles (everywhere) if absent.
 
     Existence is checked here rather than in a DO block, for the same reason
     bootstrap_aurora.py does it: the splitter that feeds files to the Data API does not
     parse dollar-quoted bodies. Roles are cluster-wide and outlive every reseed, so a
     role that exists is left as it is.
 
-    Neither role is superuser or BYPASSRLS, and that is the property everything rests
-    on: either attribute skips row-level security even under FORCE.
+    No role here is superuser or BYPASSRLS, and that is the property everything rests
+    on: either attribute skips row-level security even under FORCE. caller_verifier is
+    the only one that can read a caller key, and it owns nothing but the two functions in
+    db/caller.sql.
     """
     present = existing_roles(writer)
     created = []
@@ -140,18 +150,59 @@ def ensure_roles(writer: Writer) -> list[str]:
         )
         created.append("mcp_readonly")
 
-    if "scope_definer" not in present:
-        writer.apply_sql("create role scope_definer with nologin nosuperuser nobypassrls")
-        created.append("scope_definer")
+    for role in ("scope_definer", "caller_verifier"):
+        if role not in present:
+            writer.apply_sql(f"create role {role} with nologin nosuperuser nobypassrls")
+            created.append(role)
 
     if writer.name == "aws":
         # The Aurora master is not a superuser. In PostgreSQL 16 giving a function to
         # another owner needs membership in that role and the new owner's CREATE on the
-        # schema, so db/definer.sql's `alter function ... owner to` fails without both.
-        writer.apply_sql("grant scope_definer to current_user")
-        writer.apply_sql("grant create on schema public to scope_definer")
+        # schema, so the `alter function ... owner to` in db/definer.sql and db/caller.sql
+        # fails without both.
+        for role in ("scope_definer", "caller_verifier"):
+            writer.apply_sql(f"grant {role} to current_user")
+            writer.apply_sql(f"grant create on schema public to {role}")
 
     return created
+
+
+def require_pgcrypto_placement(writer: Writer) -> None:
+    """Stop if pgcrypto is installed anywhere but caller_auth.
+
+    `create extension if not exists ... with schema caller_auth` does nothing when the
+    extension already exists elsewhere, and pgcrypto in public would leave hmac() callable
+    by the read role. Moving it is a decision about whatever else uses it there, so it is
+    left to whoever runs this, before anything is dropped.
+    """
+    rows = writer.query(
+        "select extnamespace::regnamespace::text as schema from pg_extension "
+        "where extname = 'pgcrypto'"
+    )
+    if rows and rows[0]["schema"] != "caller_auth":
+        raise SystemExit(
+            f"pgcrypto is installed in schema {rows[0]['schema']}, and db/caller.sql needs it "
+            f"in caller_auth so that mcp_readonly cannot call it. Move it with `alter "
+            f"extension pgcrypto set schema caller_auth` (after `create schema if not exists "
+            f"caller_auth`), or drop it, then seed again."
+        )
+
+
+def dev_key_sql(writer: Writer) -> str | None:
+    """The upsert that makes server/signer.py's dev key live, or None off the local backend.
+
+    An upsert rather than an insert, so a key some test expired by hand is live again
+    after the next seed; never a delete, because no seed removes a key. The aws backend
+    gets None: a token signed with a key in a public repository must verify against
+    nothing deployed.
+    """
+    if writer.name != "local":
+        return None
+    return (
+        f"insert into caller_auth.caller_keys (kid, secret) "
+        f"values ('{signer.DEV_KID}', '\\x{signer.DEV_KEY.hex()}'::bytea) "
+        f"on conflict (kid) do update set secret = excluded.secret, not_after = null"
+    )
 
 
 def grants_sql(writer: Writer) -> str:
@@ -161,12 +212,14 @@ def grants_sql(writer: Writer) -> str:
 
 
 def require_full_seed(writer: Writer) -> None:
-    """--views-only re-applies the definer functions, which name both roles and read
-    engagement_access. On a database no full seed of this version has touched, say so
-    rather than fail on the first missing name."""
-    missing = sorted({"mcp_readonly", "scope_definer"} - existing_roles(writer))
+    """--views-only re-applies the definer functions, which name both roles, read
+    engagement_access and call current_person(). On a database no full seed of this
+    version has touched, say so rather than fail on the first missing name."""
+    missing = sorted({"mcp_readonly", "scope_definer", "caller_verifier"} - existing_roles(writer))
     if not writer.query("select to_regclass('public.engagement_access') is not null as ok")[0]["ok"]:
         missing.append("engagement_access")
+    if not writer.query("select to_regprocedure('public.current_person()') is not null as ok")[0]["ok"]:
+        missing.append("current_person()")
     if missing:
         raise SystemExit(
             f"--views-only needs a database a full seed has prepared; missing "
@@ -206,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             # anything is dropped. On Aurora that is also where a missing mcp_readonly
             # stops the run, while the data is still intact.
             created = ensure_roles(writer)
+            require_pgcrypto_placement(writer)
 
             if not args.no_schema:
                 writer.apply_sql(SCHEMA_PATH.read_text())
@@ -222,11 +276,17 @@ def main(argv: list[str] | None = None) -> int:
                 rows = getattr(portfolio, ACCESS_ATTRS[table])
                 counts[table] = writer.load(table, columns, rows)
 
+            # After principal_map is recreated, which takes caller_verifier's grant on it,
+            # and before the policies that call current_person().
+            writer.apply_sql(CALLER_PATH.read_text())
+            if (dev_key := dev_key_sql(writer)) is not None:
+                writer.apply_sql(dev_key)
+
             writer.apply_sql(RLS_PATH.read_text())
             # Every seed, not just the first: `grant select on all tables` covers the
             # tables that exist when it runs, and these were all just recreated.
             writer.apply_sql(grants_sql(writer))
-            applied += [ACCESS_PATH, RLS_PATH, GRANTS_PATH]
+            applied += [ACCESS_PATH, CALLER_PATH, RLS_PATH, GRANTS_PATH]
 
         for path in POST_LOAD_PATHS:
             writer.apply_sql(path.read_text())
