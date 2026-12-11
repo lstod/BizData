@@ -148,7 +148,7 @@ def dev_signed(sub: str, **kwargs: Any) -> str:
 def sign(body: str, key: bytes = signer.DEV_KEY) -> str:
     """``body`` with an HMAC-SHA256 tag appended, whatever the body says. For tokens the
     signer would refuse to mint but whose tag is nonetheless right."""
-    tag = hmac.new(key, body.encode("ascii"), hashlib.sha256).digest()
+    tag = hmac.new(key, body.encode("utf-8"), hashlib.sha256).digest()
     return f"{body}.{base64.urlsafe_b64encode(tag).rstrip(b'=').decode('ascii')}"
 
 

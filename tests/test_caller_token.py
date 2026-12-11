@@ -166,7 +166,12 @@ INVALID: dict[str, Callable[[int], str]] = {
     "exp in exponent form": _dev("2e9"),
     "negative exp": lambda now: sign(f"v1.{signer.DEV_KID}.{CHECKS}.-{now + 60}"),
     "thirteen-digit exp": lambda now: sign(f"v1.{signer.DEV_KID}.{CHECKS}.{now + 60:013d}"),
+    "twenty-digit exp": lambda now: sign(f"v1.{signer.DEV_KID}.{CHECKS}.{now + 60:020d}"),
     "padded tag": lambda now: dev_signed(CHECKS, now=now) + "=",
+    "42-character tag": lambda now: dev_signed(CHECKS, now=now)[:-1],
+    "44-character tag": lambda now: dev_signed(CHECKS, now=now) + "A",
+    "non-ASCII sub, signed": _dev(60, sub=f"{CHECKS}\u00e9"),
+    "sub with a trailing newline, signed": _dev(60, sub=f"{CHECKS}\n"),
     "leading space": lambda now: " " + dev_signed(CHECKS, now=now),
     "empty string": lambda now: "",
 }
@@ -206,6 +211,19 @@ def test_invalid_token_sees_nothing(seeded, extra_keys, ro_conn, case):
         assert scalar(ro_conn, "select current_person()") is None
         assert scalar(ro_conn, "select count(*) from verify_caller(%s)", (token,)) == 0
         assert counts(ro_conn) == nothing()
+
+
+def test_invalid_tokens_stay_refused_on_a_reused_session(seeded, extra_keys, ro_conn):
+    """AC-5 on one session: plpgsql switches to a cached generic plan after five calls, so
+    every case is tried eight times on the same connection, interleaved with a valid token,
+    and must give no row and no error each time."""
+    now = db_now(ro_conn)
+    tokens = {case: build(now) for case, build in INVALID.items()}
+    valid = dev_signed(CHECKS, now=now)
+    for _ in range(8):
+        for case, token in tokens.items():
+            assert scalar(ro_conn, "select count(*) from verify_caller(%s)", (token,)) == 0, case
+        assert scalar(ro_conn, "select person_id from verify_caller(%s)", (valid,)) == CHECKS_ID
 
 
 def test_unset_token_sees_nothing(seeded, extra_keys):
