@@ -201,7 +201,8 @@ def dev_key_sql(writer: Writer) -> str | None:
     return (
         f"insert into caller_auth.caller_keys (kid, secret) "
         f"values ('{signer.DEV_KID}', '\\x{signer.DEV_KEY.hex()}'::bytea) "
-        f"on conflict (kid) do update set secret = excluded.secret, not_after = null"
+        f"on conflict (kid) do update set secret = excluded.secret, "
+        f"not_before = least(caller_auth.caller_keys.not_before, excluded.not_before), not_after = null"
     )
 
 

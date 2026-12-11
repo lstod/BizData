@@ -104,6 +104,7 @@ def test_local_seed_writes_it_once(monkeypatch, capsys):
     rls = next(i for i, s in enumerate(writer.applied) if "scope_by_caller" in s)
     assert caller_sql < at < rls
     assert f"'{signer.DEV_KID}'" in writer.applied[at] and "on conflict (kid) do update" in writer.applied[at]
+    assert "not_before = least(" in writer.applied[at] and "not_after = null" in writer.applied[at]
 
 
 def _repository_files() -> Iterable[Path]:
