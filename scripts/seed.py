@@ -191,8 +191,8 @@ def require_pgcrypto_placement(writer: Writer) -> None:
 def dev_key_sql(writer: Writer) -> str | None:
     """The upsert that makes server/signer.py's dev key live, or None off the local backend.
 
-    An upsert rather than an insert, so a key some test expired by hand is live again
-    after the next seed; never a delete, because no seed removes a key. The aws backend
+    An upsert rather than an insert, so a key some test expired, or pushed into the future,
+    by hand is live again after the next seed; never a delete, because no seed removes a key. The aws backend
     gets None: a token signed with a key in a public repository must verify against
     nothing deployed.
     """

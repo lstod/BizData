@@ -30,6 +30,7 @@ from conftest import (
     SEED,
     caller_key,
     column,
+    dev_signed,
     reseed,
     scalar,
     sign,
@@ -126,22 +127,29 @@ def test_selecting_a_key_as_the_read_role_is_refused(ro_conn):
 def test_a_reseed_keeps_keys(owner_conn):
     """AC-2: a full reseed leaves a non-dev key exactly as it was, and tokens it signs still
     verify afterwards (principal_map and the verifier's grant on it are recreated); the dev
-    key's upsert makes an expired dev key live again with the same secret."""
+    key's upsert makes a dev key that was expired, or not yet valid, live again with the same
+    secret."""
     secret = os.urandom(32)
     kid = "test-ac2-persists"
     with caller_key(owner_conn, kid, secret, not_before="now() - interval '1 hour'",
                     not_after="now() + interval '1 day'"):
         before = owner_conn.execute(f"select * from {KEYS} where kid = %s", (kid,)).fetchone()
-        owner_conn.execute(f"update {KEYS} set not_after = now() - interval '1 minute' where kid = 'dev'")
+        owner_conn.execute(f"update {KEYS} set not_before = now() + interval '1 hour', "
+                           f"not_after = now() - interval '1 minute' where kid = 'dev'")
         try:
             reseed(SEED, OWNER_DSN)
             after = owner_conn.execute(f"select * from {KEYS} where kid = %s", (kid,)).fetchone()
-            dev = owner_conn.execute(f"select secret, not_after from {KEYS} where kid = 'dev'").fetchone()
+            dev = owner_conn.execute(
+                f"select secret, not_before <= now(), not_after from {KEYS} where kid = 'dev'").fetchone()
         finally:
-            owner_conn.execute(f"update {KEYS} set not_after = null where kid = 'dev'")
+            owner_conn.execute(f"update {KEYS} set not_before = least(not_before, now()), not_after = null "
+                               f"where kid = 'dev'")
 
         assert after == before
-        assert dev == (signer.DEV_KEY, None)
+        assert dev == (signer.DEV_KEY, True, None)
+        with psycopg.connect(READ_DSN, autocommit=True) as ro, \
+                with_token(ro, dev_signed("bizdata-checks")):
+            assert scalar(ro, "select current_person()") == CHECKS_ID
 
         exp = int(scalar(owner_conn, "select extract(epoch from now())::bigint")) + 60
         with psycopg.connect(READ_DSN, autocommit=True) as ro, \

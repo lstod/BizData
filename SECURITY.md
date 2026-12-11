@@ -274,7 +274,7 @@ connection pays once to compile the functions.
 
 Each per-call sample is the time with the function minus the time without it, divided by the
 number of rows. A negative difference is recorded as 0, and the raw samples were not kept. The
-SQL version's minimum of 0.0 is one such sample out of 1,000. Its maximum, 825.8 µs, is also a
+SQL version's minimum of 0.0 is at least one such sample out of 1,000. Its maximum, 825.8 µs, is also a
 single sample. Recording a negative as 0 keeps it the smallest value, so the median and p95
 are unaffected.
 
@@ -625,6 +625,14 @@ counts it could cost more than the 13 µs a verification takes. The likely fix i
 RESTRICTED`, because InitPlans run in the leader process. It was not made here because every
 timing and parity figure above was taken with the functions as they are, and a change would ship
 plans nobody had timed. Making it means timing again, main against branch, on a quiet machine.
+
+**A clock gap between signer and database fails silently.** `exp` must fall within five minutes
+after Postgres's `statement_timestamp()`, so a signer whose clock disagrees with the database by more
+than that, either way, produces tokens that verify as nobody. That fails closed, but nothing logs
+why. It happened once in this work. The laptop slept, and the Docker VM's clock lagged the host's
+after waking. Four seeds of one harness run then saw no rows until the clocks agreed again. On
+AWS the authorizer and Aurora both keep NTP time. Locally, check the VM's clock first when every
+caller suddenly reads nothing.
 
 **A holder of the server's Lambda role can replay tokens it sees.** The server receives the
 forwarded token on every request. Whoever holds its role, or can read its memory, can replay a
