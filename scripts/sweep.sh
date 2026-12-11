@@ -24,8 +24,9 @@ for seed in $SEEDS; do
     {
         for check in mess_cases checksums health_v1; do
             echo "-- $check"
-            # Owner reads with no caller get no coverage weeks or DSO from the fail-closed definer functions; -2 is the bizdata-checks service principal.
-            PGOPTIONS="${PGOPTIONS:-} -c app.person_id=-2" psql "$DSN" -X -q -f "$REPO/db/checks/$check.sql"
+            # Owner reads with no caller get no coverage weeks or DSO from the fail-closed definer functions, so they read as the bizdata-checks service principal. A token lives 60 s: one per psql call.
+            token=$("$PY" "$REPO/scripts/caller_token.py" bizdata-checks)
+            PGOPTIONS="${PGOPTIONS:-} -c app.caller_token=$token" psql "$DSN" -X -q -f "$REPO/db/checks/$check.sql"
         done
     } > "$OUT/seed-$seed.txt"
     echo "seed $seed"

@@ -98,15 +98,16 @@ different one, below.
 ```bash
 export BIZDATA_DSN='postgresql://bizdata:bizdata@localhost:5433/bizdata'
 
-PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/mess_cases.sql   # eight rows, every count non-zero
-PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/checksums.sql    # row counts and content hashes
-PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/health_v1.sql    # seven rows, every ok true
+PGOPTIONS="-c app.caller_token=$(.venv/bin/python scripts/caller_token.py bizdata-checks)" psql "$BIZDATA_DSN" -f db/checks/mess_cases.sql   # eight rows, every count non-zero
+PGOPTIONS="-c app.caller_token=$(.venv/bin/python scripts/caller_token.py bizdata-checks)" psql "$BIZDATA_DSN" -f db/checks/checksums.sql    # row counts and content hashes
+PGOPTIONS="-c app.caller_token=$(.venv/bin/python scripts/caller_token.py bizdata-checks)" psql "$BIZDATA_DSN" -f db/checks/health_v1.sql    # seven rows, every ok true
 ```
 
-`PGOPTIONS` gives the owner a caller, the `bizdata-checks` service principal. Without one, the
-fail-closed definer functions return no coverage weeks and no DSO. Set it per command as above and
-never export it: every libpq connection in the shell would inherit it, including the server's and
-the tests' `mcp_readonly` sessions, and a no-caller check would quietly have a caller.
+`PGOPTIONS` gives the owner a caller, the `bizdata-checks` service principal, as a token signed with
+the local dev key that the database verifies for itself. Without one, the fail-closed definer
+functions return no coverage weeks and no DSO. A token lives sixty seconds, so mint one per command
+as above, and never export it: every libpq connection in the shell would inherit it, including the
+server's and the tests' `mcp_readonly` sessions, and a no-caller check would quietly have a caller.
 
 Those three assert things about the data. To assert them across every reserved seed at once,
 `scripts/sweep.sh /tmp/out` reseeds each in turn and writes one file per seed.
@@ -123,9 +124,12 @@ decide what a local run sees:
   showing the firm. `BIZDATA_DSN` stays the owner and is only for seeding.
 - **`BIZDATA_DEV_PRINCIPAL`** is who the caller is when auth is off. Use `person-<id>` for one
   person, or `bizdata-checks` or `ceval-reviewer` for the two service principals that see every
-  engagement. Unset, the server sees nothing, so `uvicorn server.app:app` with no principal
-  answers every call with empty rows. With auth on it is ignored, and the caller comes from the
-  token.
+  engagement. The server signs a sixty-second caller token for it with the local dev key in
+  `server/signer.py`, which only a local seed installs, and Postgres verifies that token itself
+  (`db/caller.sql`) rather than trusting a setting. Unset, the server sees nothing, so
+  `uvicorn server.app:app` with no principal answers every call with empty rows. With auth on it
+  is ignored and the server never signs: the caller is the token the API Gateway authorizer
+  forwards, and only when its subject matches the verified Cognito token's.
 
 The `scripts/check_*.py` harnesses run as `bizdata-checks` unless the variable is already set. They
 read through the read DSN and reseed through `--dsn`.
@@ -538,6 +542,7 @@ without a sweep costs nothing and takes 0.4-1.1 minutes. Every proof run, with i
 db/
   schema.sql              six tables
   access.sql              engagement_access and principal_map: who may see which engagement
+  caller.sql              the caller verified in Postgres: signing keys, verify_caller, current_person
   rls.sql                 forced row-level security on seven tables, failing closed
   definer.sql             firm-wide coverage counts and client payment timing, as definer functions
   seeds/                  the scoring model: weights, bands, active version
@@ -548,7 +553,8 @@ server/
   app.py                  the MCP server; uvicorn server.app:app
   db.py                   local Postgres, or the RDS Data API
   auth.py                 Cognito token verification, ~60 lines
-  caller.py               who is asking: the token's sub, or BIZDATA_DEV_PRINCIPAL with auth off
+  caller.py               who is asking: the forwarded caller token, or BIZDATA_DEV_PRINCIPAL with auth off
+  signer.py               short-lived HMAC caller tokens, and the local-only dev key
   toollog.py              one JSON line per call, seven fields and the caller
   archive.py              a directory, or the S3 bucket the runs land in
   runlog.py               an in-process buffer, or CloudWatch Logs
@@ -589,6 +595,9 @@ scripts/
   check_archive.py        the archive's, against the real bucket over HTTPS
   check_plugin.py         the plugin's: manifests, bundle, currency, no credential shipped
   sweep.sh                the SQL checks across every reserved seed
+  caller_token.py         a dev-signed caller token, for the owner's psql checks
+  dump_tools.py           every read tool's output per principal and seed, for comparing two trees
+  time_caller.py          what verifying the caller costs a query and a tool, main against a branch
   package_skill.sh        zip one Skill for upload, without the macOS cruft
   package_plugin.sh       zip the whole plugin, for the upload install path
 tests/                    the scoping suite: pytest, against local Postgres
