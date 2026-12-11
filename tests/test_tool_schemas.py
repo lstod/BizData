@@ -1,9 +1,9 @@
 """AC-10: no tool takes a caller.
 
 A scope the caller can name is a scope the caller can widen, so no published input schema
-has a parameter that could carry a person, a principal or a subject. Checked on what
-tools/list publishes, which is what a client sees, and recursively, so a nested object
-cannot smuggle one in. Needs no database.
+has a parameter that could carry a person, a principal or a subject, or, since round 3, a
+caller token. Checked on what tools/list publishes, which is what a client sees, and
+recursively, so a nested object cannot smuggle one in. Needs no database.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any, Iterator
 
 from server.tools import TOOLS
 
-BANNED = ("person", "caller", "principal", "sub", "user")
+BANNED = ("person", "caller", "principal", "sub", "user", "token")
 
 
 def property_names(schema: Any) -> Iterator[str]:
@@ -32,7 +32,7 @@ def property_names(schema: Any) -> Iterator[str]:
 
 def test_published_input_schemas_have_no_caller_parameter(tools):
     """AC-10: no published input schema has a parameter whose name contains person,
-    caller, principal, sub or user."""
+    caller, principal, sub, user or token."""
     published = tools.list_tools().tools
     assert {t.name for t in published} == {t.__name__ for t in TOOLS}
 
