@@ -177,7 +177,7 @@ everyone holding a key. That is a much smaller set, and it is not an empty one.
 
 **The token** is `v1.<kid>.<sub>.<exp>.<tag>`: a version, a key id, the subject, an expiry in Unix
 seconds, and an HMAC-SHA256 tag over everything before it, base64url without padding, so always
-43 characters. It is dotted text rather than a JWT so that a SQL function can take it apart with
+43 characters. It is dotted text rather than a JWT so that a database function can take it apart with
 `string_to_array` and no JSON parsing runs on every query. That only works if a dot is always a
 separator, so `kid` and `sub` are restricted to `[A-Za-z0-9_-]`, and both the signer
 (`server/signer.py`, standard library only) and Postgres refuse anything else.
@@ -240,7 +240,61 @@ No Data API latency figure appears here, because none was measured: there were n
 for this work. The verification time was measured on local Postgres 16.10, `main` against this
 change, interleaved, with load averages recorded (`docs/evidence/caller-token-timing.json`):
 
-<!-- TIMING: filled from docs/evidence/caller-token-timing.json -->
+The run was on an Apple M2 with 8 cores, with Postgres in Docker on the same machine, at seed 42.
+It ran on 2026-12-11 against `main` at `cbfdde2`. The partner was `person-1` and the service caller
+`ceval-reviewer`. There were two rounds of main and branch blocks, each a fresh process with its own
+warm-up. The one-minute load average was 2.69 before the run and stayed between 2.6 and 3.9 at the
+start and end of every block, so no block had to be repeated. Figures are medians, with p95 in
+brackets, in microseconds unless marked.
+
+| What | Caller | main | this change | added |
+|---|---|---|---|---|
+| One verification, server-side, per call | partner | 0.1 (0.1) | 13.3 (14.1) | +13.2 |
+| | service | 0.1 (0.1) | 13.0 (13.5) | +12.9 |
+| Caller statement (one round trip) | partner | 184 (231) | 204 (251) | +20 |
+| | service | 178 (213) | 200 (244) | +22 |
+| A scoped query on `engagements` (one round trip) | partner | 165 (205) | 193 (238) | +28 |
+| | service | 172 (206) | 202 (243) | +30 |
+| All four steps: begin, caller, query, commit | partner | 571 (688) | 597 (734) | +26 |
+| | service | 567 (648) | 597 (723) | +30 |
+| `count(*), sum(hours)` over every readable time entry | partner | 2,448 (2,587) | 2,404 (2,547) | −45 |
+| | service | 4,827 (5,151) | 4,781 (4,992) | −46 |
+
+On `main` the "verification" is just reading a setting, so 0.1 µs. Here it is an HMAC check of
+13 µs. The time-entry query reads up to 40,000 rows and is no slower. If verification ran once
+per row, it would add about half a second.
+
+The functions are PL/pgSQL. The first build used plain SQL functions. A `SECURITY DEFINER` SQL
+function is never inlined, and Postgres 16 plans its body again on every call. In the same
+rolled-back test, with 1,000 timed calls each, the SQL version cost 94.9 µs per call (p95 98.4)
+and the shipped PL/pgSQL version 13.7 µs (p95 15.0). PL/pgSQL keeps its plans for the session.
+The figures are from warm connections. A new connection pays once to compile the functions.
+
+Per tool, the cost is the per-call figure times the number of `current_person()` calls each tool
+makes. Those counts are recorded with the timings and are the same on two seeds of different
+sizes:
+
+| Tool | Calls per tool call, partner / service | Derived verification time |
+|---|---|---|
+| `list_engagements` (3 queries) | 79 / 74 | about 1.0 ms |
+| `get_engagement_burn` (1 query) | 21 / 20 | about 0.3 ms |
+| `get_time_summary` (3 queries) | 11 / 10 | about 0.15 ms |
+| `get_financials` (1 query) | 24 / 23 | about 0.3 ms |
+
+Timed whole, in process, the four tools changed by these amounts:
+- `get_engagement_burn`, `get_financials` and `get_time_summary`: between +0.9 and +2.7 ms on
+  baselines of 60 to 81 ms.
+- `list_engagements` as the partner: −1.6 ms.
+- `list_engagements` as the service caller: −65 ms on a baseline of 494 ms. A second
+  interleaved run, of the tools only, reproduced it at −64.7 ms.
+
+Those figures mix verification with differences in query plan. The −65 ms is one query:
+`list_engagements_portfolio_clients` takes 160 ms on `main` and 88 ms here. On `main` the
+planner estimates through the `current_setting` expression and picks a nested loop. That loop
+reruns a 24,823-row merge join over `time_entries` 18 times. Here the caller arrives as an
+InitPlan parameter and the planner picks hash aggregates instead. That is a planning
+side-effect, not free verification, and it could go the other way on other data. The derived
+column above is the cost of verification itself.
 
 **Replay.** A captured token is valid until its `exp`: 60 seconds by default, and never more than
 five minutes, because Postgres refuses an `exp` more than 300 seconds ahead whatever minted it.

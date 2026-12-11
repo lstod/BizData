@@ -6,7 +6,7 @@ database a token, ``v1.<kid>.<sub>.<exp>.<tag>``, and ``verify_caller()`` in db/
 checks the tag with pgcrypto against a key the read role cannot reach. A leaked
 ``mcp_readonly`` password is then a way to read nothing.
 
-The shape is dotted text rather than a JWT so that a single-quoted SQL body can take it
+The shape is dotted text rather than a JWT so that a single-quoted function body can take it
 apart with ``string_to_array``: no JSON in the hot path, no extension beyond pgcrypto. That
 only works if a dot can never appear inside a part, which is why ``kid`` and ``sub`` are
 refused here unless they are drawn from ``[A-Za-z0-9_-]``. Every principal name in
