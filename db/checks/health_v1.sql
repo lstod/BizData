@@ -1,9 +1,10 @@
 -- Step 2's Done-when conditions, as assertions.
 --
---   PGOPTIONS='-c app.person_id=-2' psql "$BIZDATA_DSN" -f db/checks/health_v1.sql
+--   PGOPTIONS="-c app.caller_token=$(.venv/bin/python scripts/caller_token.py bizdata-checks)" psql "$BIZDATA_DSN" -f db/checks/health_v1.sql
 --
 -- The caller is not optional. Coverage and DSO come through definer functions that fail
--- closed without one, even for the owner, and -2 is the bizdata-checks service principal.
+-- closed without one, even for the owner, and bizdata-checks is the firm-wide service
+-- principal. The token lives sixty seconds, so mint it in the same command as the psql call.
 --
 -- Six rows out, every ok column true.
 --

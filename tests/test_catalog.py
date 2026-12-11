@@ -1,5 +1,10 @@
 """AC-3, AC-4, AC-5, AC-19: what the catalog says about roles, policies, views and functions.
 
+Round 3 moved the caller from a setting into current_person() (db/caller.sql), so the
+policies, both definer functions and the coverage view are checked for that call, and the
+two verifier functions for the same properties the definer functions have. The full sweep of
+what the read role can reach in caller_auth is test_caller_keys.py.
+
 Read as the owner, because the catalog answers for everything regardless of who asks and
 the owner is the one role guaranteed to be able to see the policies' text. Behaviour, as
 opposed to declaration, is test_no_caller.py and test_partner_scoping.py.
@@ -35,7 +40,10 @@ from server import db
 
 ENGAGEMENT_KEYED = ("engagements", "time_entries", "invoices", "sow_line_items")
 DEFINER_READS = ("time_entries", "engagements", "invoices", "engagement_access")
-CALLER_SETTING = "current_setting('app.person_id'"
+# How pg_policies and pg_get_viewdef render `(select current_person())`: an uncorrelated
+# sub-select, which is what lets the planner run it once as an InitPlan (test_initplan.py).
+CALLER = "( SELECT current_person() AS current_person)"
+VERIFIERS = ("verify_caller", "current_person")
 
 PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
@@ -157,14 +165,67 @@ def test_policies(owner_conn):
             continue
 
         assert list(roles) == ["mcp_readonly"], (table, name)
+        assert "current_setting" not in qual, (table, qual)
         if table in ENGAGEMENT_KEYED:
-            assert "engagement_access" in qual and CALLER_SETTING in qual, (table, qual)
+            assert "engagement_access" in qual and CALLER in qual, (table, qual)
         elif table == "engagement_access":
-            assert "person_id" in qual and CALLER_SETTING in qual, qual
+            assert "person_id" in qual and CALLER in qual, qual
         elif table == "clients":
             assert "engagements" in qual, qual
         elif table == "people":
-            assert "time_entries" in qual and CALLER_SETTING in qual, qual
+            assert "time_entries" in qual and CALLER in qual, qual
+
+
+def test_definer_functions_and_coverage_view_ask_current_person(owner_conn):
+    """Round 3, AC-4: both definer functions and portfolio_coverage_v1 decide the caller
+    through current_person() as a sub-select and read no setting of their own."""
+    for fn in DEFINER_FUNCTIONS:
+        source = scalar(
+            owner_conn,
+            "select prosrc from pg_proc where proname = %s and pronamespace = 'public'::regnamespace",
+            (fn,),
+        )
+        assert "(select current_person())" in source, fn
+        assert "current_setting" not in source, fn
+
+    view = scalar(owner_conn, "select pg_get_viewdef('public.portfolio_coverage_v1'::regclass)")
+    assert CALLER in view
+    assert "current_setting" not in view
+
+
+def test_verifier_functions(owner_conn):
+    """Round 3, AC-3: verify_caller and current_person are security definer and stable,
+    owned by caller_verifier, pin search_path to public, pg_temp, are not executable by
+    PUBLIC, and are executable by exactly the roles that call them: mcp_readonly both,
+    scope_definer current_person only, because its two functions call it."""
+    expected_exec = {
+        "verify_caller": {"mcp_readonly": True, "scope_definer": False},
+        "current_person": {"mcp_readonly": True, "scope_definer": True},
+    }
+    for fn in VERIFIERS:
+        row = owner_conn.execute(
+            """
+            select p.prosecdef, p.provolatile, r.rolname, p.proconfig,
+                   exists (
+                       select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                       where a.grantee = 0 and a.privilege_type = 'EXECUTE'
+                   ),
+                   has_function_privilege('mcp_readonly', p.oid, 'EXECUTE'),
+                   has_function_privilege('scope_definer', p.oid, 'EXECUTE')
+            from pg_proc p
+            join pg_roles r on r.oid = p.proowner
+            where p.proname = %s and p.pronamespace = 'public'::regnamespace
+            """,
+            (fn,),
+        ).fetchone()
+        assert row is not None, f"{fn} does not exist"
+        secdef, volatile, owner, config, public_exec, ro_exec, definer_exec = row
+        assert secdef is True, fn
+        assert volatile == "s", fn
+        assert owner == "caller_verifier", fn
+        assert config == ["search_path=public, pg_temp"], fn
+        assert public_exec is False, f"{fn} is executable by PUBLIC"
+        assert {"mcp_readonly": ro_exec, "scope_definer": definer_exec} == expected_exec[fn], fn
 
 
 # --------------------------------------------------------------------------------- AC-5

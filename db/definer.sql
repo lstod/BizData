@@ -22,8 +22,11 @@
 -- answer: week-level counts, and paid dates with days-to-pay for clients the caller
 -- already works with. No engagement id, person id or amount comes out of either.
 --
--- Both fail closed in their own body when app.person_id is unset or empty, rather than
--- relying on the view in front of them: anyone holding EXECUTE could call them directly.
+-- Both fail closed in their own body when current_person() (db/caller.sql) is null, rather
+-- than relying on the view in front of them: anyone holding EXECUTE could call them
+-- directly. scope_definer's EXECUTE on current_person() is granted in db/caller.sql, beside
+-- the function; it reads the caller's token setting, which a definer function's own SET
+-- clause does not change.
 --
 -- search_path is pinned to public with pg_temp named last. Left implicit, pg_temp is
 -- searched first, and a caller who could create a temporary table called time_entries
@@ -107,7 +110,7 @@ select
 from weeks k
 left join live      l on l.week_start = k.week_start
 left join reporting r on r.week_start = k.week_start
-where nullif(current_setting(''app.person_id'', true), '''') is not null
+where (select current_person()) is not null
 ';
 
 -- Every paid invoice at a client the caller has at least one engagement with, as the
@@ -135,7 +138,7 @@ where i.status = ''paid''
       select ce.client_id
       from engagement_access a
       join engagements ce on ce.id = a.engagement_id
-      where a.person_id = nullif(current_setting(''app.person_id'', true), '''')::int
+      where a.person_id = (select current_person())
   )
 ';
 

@@ -1,14 +1,18 @@
 -- Row-level security: a caller sees the engagements they are on, and no caller sees nothing.
 --
--- Applied by scripts/seed.py after db/access.sql and its rows, on every full seed. Every
--- policy is dropped before it is created, so running this file again by hand is safe.
+-- Applied by scripts/seed.py after db/access.sql and its rows and db/caller.sql, on every
+-- full seed. Every policy is dropped before it is created, so running this file again by
+-- hand is safe.
 --
--- The caller is the transaction-local setting app.person_id, which server/db.py sets with
--- set_config(..., true) in the same transaction as the query, resolved from the token
--- subject through principal_map. current_setting(..., true) returns null when it was never
--- set and '' after a transaction-local set has ended, and nullif folds both to null, so
--- every comparison below is null and every policy returns no rows. Failing closed is the
--- absence of a match, not a branch someone has to remember to write.
+-- The caller is current_person() from db/caller.sql, which verifies the transaction-local
+-- token server/db.py sets with set_config(..., true) in the same transaction as the query.
+-- It returns null for no token, an empty one, or one that does not verify, so every
+-- comparison below is null and every policy returns no rows. Failing closed is the absence
+-- of a match, not a branch someone has to remember to write.
+--
+-- Always `(select current_person())`, never the bare call. The sub-select is uncorrelated,
+-- so the planner runs it once per policy as an InitPlan; called bare, a function that
+-- checks an HMAC would run once per row.
 --
 -- FORCE as well as ENABLE: without it the table owner skips the policies. Superusers and
 -- BYPASSRLS roles skip them regardless, which is why the server refuses to query as one.
@@ -41,35 +45,35 @@ alter table people            force  row level security;
 drop policy if exists scope_by_caller on engagement_access;
 create policy scope_by_caller on engagement_access
     for select to mcp_readonly
-    using (person_id = nullif(current_setting('app.person_id', true), '')::int);
+    using (person_id = (select current_person()));
 
 drop policy if exists scope_by_caller on engagements;
 create policy scope_by_caller on engagements
     for select to mcp_readonly
     using (id in (
         select engagement_id from engagement_access
-        where person_id = nullif(current_setting('app.person_id', true), '')::int));
+        where person_id = (select current_person())));
 
 drop policy if exists scope_by_caller on time_entries;
 create policy scope_by_caller on time_entries
     for select to mcp_readonly
     using (engagement_id in (
         select engagement_id from engagement_access
-        where person_id = nullif(current_setting('app.person_id', true), '')::int));
+        where person_id = (select current_person())));
 
 drop policy if exists scope_by_caller on invoices;
 create policy scope_by_caller on invoices
     for select to mcp_readonly
     using (engagement_id in (
         select engagement_id from engagement_access
-        where person_id = nullif(current_setting('app.person_id', true), '')::int));
+        where person_id = (select current_person())));
 
 drop policy if exists scope_by_caller on sow_line_items;
 create policy scope_by_caller on sow_line_items
     for select to mcp_readonly
     using (engagement_id in (
         select engagement_id from engagement_access
-        where person_id = nullif(current_setting('app.person_id', true), '')::int));
+        where person_id = (select current_person())));
 
 -- Clients reach the views only through a join on an engagement, so a client is visible
 -- exactly when one of its engagements is. Reading engagements here applies that table's
@@ -86,7 +90,7 @@ drop policy if exists scope_by_caller on people;
 create policy scope_by_caller on people
     for select to mcp_readonly
     using (id in (select person_id from time_entries)
-           or id = nullif(current_setting('app.person_id', true), '')::int);
+           or id = (select current_person()));
 
 -- scope_definer reads whole tables, and only from inside the functions it owns.
 drop policy if exists scope_definer_reads_all on time_entries;

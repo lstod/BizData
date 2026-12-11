@@ -1,0 +1,784 @@
+{
+ "generated_at": "2026-12-11T20:52:18.811241+00:00",
+ "machine": {
+  "model": "Mac14,2",
+  "cpu": "Apple M2",
+  "cores": 8,
+  "os": "macOS-26.6.2-arm64-arm-64bit"
+ },
+ "postgres_version": "PostgreSQL 16.10 (Debian 16.10-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+ "commits": {
+  "main": "cbfdde2",
+  "branch": "ae0e602232e8805257e150b285d551367e9aad3a",
+  "verification_before_sql": "fe40d36"
+ },
+ "seed": 42,
+ "callers": {
+  "partner": "person-1",
+  "service": "ceval-reviewer"
+ },
+ "method": {
+  "connection": "psycopg over TCP to localhost:5433 (Docker, OrbStack); statements never prepared; one connection per step block, so connection set-up is outside every figure",
+  "steps": "begin, CALLER_SQL, `select id, name, status from engagements order by id`, commit, each its own round trip",
+  "verify_roundtrip": "the expression each tree's engagement_access policy compares against, read from pg_policies (branch: current_person(); main: its person-id setting read), as its own round trip in an open transaction with the caller set",
+  "verify_per_call": "server-side: (count over 20000 rows with the expression in the filter) minus (the same count without it), divided by 20000",
+  "verification_before_sql": "not shipped: the sql-language verify_caller() and current_person() from fe40d36, installed in a transaction on the owner connection that is rolled back; current_person() per call over 200 rows minus the bare loop, as ceval-reviewer. verification_shipped_same_harness is the shipped plpgsql pair under the identical harness, so the two are directly comparable",
+  "backend": "every figure is from a warm backend: each block's connection runs its warm-up first, so plpgsql's once-per-session compile and planning are outside them",
+  "scoped_query": "`select count(*), sum(hours) from time_entries` after the caller statement, query alone timed",
+  "tools": "in-process Client(mcp) call_tool, each tree's own server, wall clock per call",
+  "interleaving": "2 rounds of main then branch blocks, each a fresh subprocess with its own warm-up",
+  "quiet_rule": "block starts when 1-minute load <= 4.0 (waits up to 1800s); a block ending above 6.0 is repeated once and both are kept",
+  "calls_per_query": "pg_stat_user_functions deltas around one call of each tool, track_functions = all for mcp_readonly in the branch database only during this step, then reset"
+ },
+ "tool_args": {
+  "list_engagements": {
+   "as_of_date": "2026-08-31",
+   "include_portfolio": true,
+   "limit": 100
+  },
+  "get_engagement_burn": {
+   "engagement_id": 3,
+   "as_of_date": "2026-08-31"
+  },
+  "get_time_summary": {
+   "period_start": "2026-08-01",
+   "period_end": "2026-08-31",
+   "group_by": "engagement"
+  },
+  "get_financials": {
+   "engagement_id": 3,
+   "period": "2026-08"
+  }
+ },
+ "load": {
+  "before": [
+   2.69,
+   2.86,
+   3.05
+  ],
+  "blocks": [
+   {
+    "arm": "main",
+    "round": 1,
+    "repeat": false,
+    "started_at": "2026-12-11T20:44:43.475230+00:00",
+    "load_start": [
+     2.69,
+     2.86,
+     3.05
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     3.89,
+     3.07,
+     3.09
+    ],
+    "seconds": 137.7,
+    "quiet_at_start": true
+   },
+   {
+    "arm": "branch",
+    "round": 1,
+    "repeat": false,
+    "started_at": "2026-12-11T20:47:04.444772+00:00",
+    "load_start": [
+     3.89,
+     3.07,
+     3.09
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     2.71,
+     2.89,
+     3.01
+    ],
+    "seconds": 141.0,
+    "quiet_at_start": true
+   },
+   {
+    "arm": "main",
+    "round": 2,
+    "repeat": false,
+    "started_at": "2026-12-11T20:49:21.994782+00:00",
+    "load_start": [
+     2.71,
+     2.89,
+     3.01
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     2.94,
+     2.91,
+     2.99
+    ],
+    "seconds": 137.5,
+    "quiet_at_start": true
+   },
+   {
+    "arm": "branch",
+    "round": 2,
+    "repeat": false,
+    "started_at": "2026-12-11T20:51:43.344311+00:00",
+    "load_start": [
+     2.94,
+     2.91,
+     2.99
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     2.63,
+     2.84,
+     2.95
+    ],
+    "seconds": 141.3,
+    "quiet_at_start": true
+   },
+   {
+    "arm": "verification_before_sql",
+    "round": 1,
+    "repeat": false,
+    "started_at": "2026-12-11T20:52:04.829595+00:00",
+    "load_start": [
+     2.63,
+     2.84,
+     2.95
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     2.66,
+     2.84,
+     2.95
+    ],
+    "seconds": 21.5,
+    "quiet_at_start": true
+   },
+   {
+    "arm": "verification_shipped_same_harness",
+    "round": 1,
+    "repeat": false,
+    "started_at": "2026-12-11T20:52:08.716572+00:00",
+    "load_start": [
+     2.66,
+     2.84,
+     2.95
+    ],
+    "waited_s": 0.0,
+    "load_end": [
+     2.66,
+     2.84,
+     2.95
+    ],
+    "seconds": 3.9,
+    "quiet_at_start": true
+   }
+  ],
+  "after": [
+   3.04,
+   2.91,
+   2.97
+  ]
+ },
+ "results": {
+  "scoped_query/partner": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 2448.3,
+    "p95_us": 2586.7,
+    "mean_us": 2454.5,
+    "min_us": 2292.0,
+    "max_us": 3123.5
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 2403.5,
+    "p95_us": 2546.8,
+    "mean_us": 2416.7,
+    "min_us": 2275.0,
+    "max_us": 3202.4
+   },
+   "delta_median_us": -44.8,
+   "delta_p95_us": -39.9
+  },
+  "scoped_query/service": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 4826.5,
+    "p95_us": 5150.5,
+    "mean_us": 4972.0,
+    "min_us": 4621.9,
+    "max_us": 42838.8
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 4780.6,
+    "p95_us": 4992.3,
+    "mean_us": 4826.6,
+    "min_us": 4636.4,
+    "max_us": 9297.0
+   },
+   "delta_median_us": -45.9,
+   "delta_p95_us": -158.2
+  },
+  "steps/partner/begin": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 109.1,
+    "p95_us": 135.0,
+    "mean_us": 106.8,
+    "min_us": 56.0,
+    "max_us": 202.0
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 99.7,
+    "p95_us": 127.0,
+    "mean_us": 102.4,
+    "min_us": 66.5,
+    "max_us": 201.9
+   },
+   "delta_median_us": -9.4,
+   "delta_p95_us": -8.0
+  },
+  "steps/partner/caller": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 184.3,
+    "p95_us": 231.0,
+    "mean_us": 186.4,
+    "min_us": 117.7,
+    "max_us": 478.6
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 204.0,
+    "p95_us": 250.7,
+    "mean_us": 208.3,
+    "min_us": 156.1,
+    "max_us": 328.8
+   },
+   "delta_median_us": 19.7,
+   "delta_p95_us": 19.7
+  },
+  "steps/partner/commit": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 111.4,
+    "p95_us": 136.7,
+    "mean_us": 109.8,
+    "min_us": 59.5,
+    "max_us": 218.0
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 104.5,
+    "p95_us": 131.1,
+    "mean_us": 107.2,
+    "min_us": 70.0,
+    "max_us": 213.2
+   },
+   "delta_median_us": -6.9,
+   "delta_p95_us": -5.6
+  },
+  "steps/partner/query": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 164.5,
+    "p95_us": 204.7,
+    "mean_us": 165.5,
+    "min_us": 96.6,
+    "max_us": 378.0
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 192.8,
+    "p95_us": 237.7,
+    "mean_us": 196.2,
+    "min_us": 146.5,
+    "max_us": 329.8
+   },
+   "delta_median_us": 28.3,
+   "delta_p95_us": 33.0
+  },
+  "steps/partner/total": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 570.9,
+    "p95_us": 687.7,
+    "mean_us": 568.5,
+    "min_us": 334.9,
+    "max_us": 1116.7
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 597.1,
+    "p95_us": 733.7,
+    "mean_us": 614.2,
+    "min_us": 457.4,
+    "max_us": 849.0
+   },
+   "delta_median_us": 26.2,
+   "delta_p95_us": 46.0
+  },
+  "steps/service/begin": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 106.5,
+    "p95_us": 124.0,
+    "mean_us": 106.3,
+    "min_us": 72.4,
+    "max_us": 1091.3
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 96.1,
+    "p95_us": 124.6,
+    "mean_us": 99.8,
+    "min_us": 73.2,
+    "max_us": 167.9
+   },
+   "delta_median_us": -10.4,
+   "delta_p95_us": 0.6
+  },
+  "steps/service/caller": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 178.0,
+    "p95_us": 212.9,
+    "mean_us": 181.0,
+    "min_us": 143.5,
+    "max_us": 974.7
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 200.0,
+    "p95_us": 243.8,
+    "mean_us": 205.0,
+    "min_us": 170.3,
+    "max_us": 344.8
+   },
+   "delta_median_us": 22.0,
+   "delta_p95_us": 30.9
+  },
+  "steps/service/commit": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 107.0,
+    "p95_us": 129.0,
+    "mean_us": 107.1,
+    "min_us": 72.5,
+    "max_us": 376.6
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 99.3,
+    "p95_us": 129.9,
+    "mean_us": 103.5,
+    "min_us": 78.9,
+    "max_us": 242.5
+   },
+   "delta_median_us": -7.7,
+   "delta_p95_us": 0.9
+  },
+  "steps/service/query": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 172.3,
+    "p95_us": 206.1,
+    "mean_us": 175.5,
+    "min_us": 132.7,
+    "max_us": 342.5
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 202.2,
+    "p95_us": 243.2,
+    "mean_us": 207.0,
+    "min_us": 169.9,
+    "max_us": 361.5
+   },
+   "delta_median_us": 29.9,
+   "delta_p95_us": 37.1
+  },
+  "steps/service/total": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 566.7,
+    "p95_us": 648.0,
+    "mean_us": 570.0,
+    "min_us": 457.1,
+    "max_us": 2328.8
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 597.1,
+    "p95_us": 723.0,
+    "mean_us": 615.4,
+    "min_us": 535.0,
+    "max_us": 934.0
+   },
+   "delta_median_us": 30.4,
+   "delta_p95_us": 75.0
+  },
+  "tools/get_engagement_burn/partner": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 59809.4,
+    "p95_us": 61741.2,
+    "mean_us": 59512.9,
+    "min_us": 55074.4,
+    "max_us": 67177.6
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 60927.4,
+    "p95_us": 62881.3,
+    "mean_us": 61818.0,
+    "min_us": 56350.7,
+    "max_us": 200756.3
+   },
+   "delta_median_us": 1118.0,
+   "delta_p95_us": 1140.1
+  },
+  "tools/get_engagement_burn/service": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 73799.1,
+    "p95_us": 75336.5,
+    "mean_us": 73908.5,
+    "min_us": 68275.3,
+    "max_us": 101815.6
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 74985.8,
+    "p95_us": 76910.2,
+    "mean_us": 74925.1,
+    "min_us": 70105.0,
+    "max_us": 103935.1
+   },
+   "delta_median_us": 1186.7,
+   "delta_p95_us": 1573.7
+  },
+  "tools/get_financials/partner": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 60192.0,
+    "p95_us": 61534.1,
+    "mean_us": 59752.7,
+    "min_us": 55129.4,
+    "max_us": 63459.2
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 61181.9,
+    "p95_us": 63156.2,
+    "mean_us": 61668.2,
+    "min_us": 56924.8,
+    "max_us": 199904.0
+   },
+   "delta_median_us": 989.9,
+   "delta_p95_us": 1622.1
+  },
+  "tools/get_financials/service": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 74574.7,
+    "p95_us": 76853.1,
+    "mean_us": 74965.9,
+    "min_us": 69510.1,
+    "max_us": 194568.8
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 75513.0,
+    "p95_us": 77674.9,
+    "mean_us": 76997.3,
+    "min_us": 71193.4,
+    "max_us": 259106.0
+   },
+   "delta_median_us": 938.3,
+   "delta_p95_us": 821.8
+  },
+  "tools/get_time_summary/partner": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 71306.0,
+    "p95_us": 75596.4,
+    "mean_us": 71620.5,
+    "min_us": 66242.6,
+    "max_us": 92466.5
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 73963.2,
+    "p95_us": 78879.2,
+    "mean_us": 74415.6,
+    "min_us": 70577.4,
+    "max_us": 93411.0
+   },
+   "delta_median_us": 2657.2,
+   "delta_p95_us": 3282.8
+  },
+  "tools/get_time_summary/service": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 81292.3,
+    "p95_us": 86185.0,
+    "mean_us": 82417.4,
+    "min_us": 73214.7,
+    "max_us": 206580.8
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 83492.3,
+    "p95_us": 88560.1,
+    "mean_us": 84763.7,
+    "min_us": 77947.0,
+    "max_us": 223431.6
+   },
+   "delta_median_us": 2200.0,
+   "delta_p95_us": 2375.1
+  },
+  "tools/list_engagements/partner": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 267994.3,
+    "p95_us": 277454.8,
+    "mean_us": 269670.3,
+    "min_us": 254873.7,
+    "max_us": 397361.0
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 266434.4,
+    "p95_us": 287386.8,
+    "mean_us": 271727.6,
+    "min_us": 255786.8,
+    "max_us": 585633.1
+   },
+   "delta_median_us": -1559.9,
+   "delta_p95_us": 9932.0
+  },
+  "tools/list_engagements/service": {
+   "main": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 493827.0,
+    "p95_us": 505223.2,
+    "mean_us": 500082.0,
+    "min_us": 479836.7,
+    "max_us": 819724.8
+   },
+   "branch": {
+    "n": 200,
+    "warmup": 10,
+    "median_us": 428714.4,
+    "p95_us": 435530.8,
+    "mean_us": 430847.1,
+    "min_us": 419179.2,
+    "max_us": 619648.6
+   },
+   "delta_median_us": -65112.6,
+   "delta_p95_us": -69692.4
+  },
+  "verify_per_call/partner": {
+   "main": {
+    "n": 30,
+    "warmup": 3,
+    "median_us": 0.1,
+    "p95_us": 0.1,
+    "mean_us": 0.1,
+    "min_us": 0.1,
+    "max_us": 0.1
+   },
+   "branch": {
+    "n": 30,
+    "warmup": 3,
+    "median_us": 13.3,
+    "p95_us": 14.1,
+    "mean_us": 13.4,
+    "min_us": 13.1,
+    "max_us": 14.3
+   },
+   "delta_median_us": 13.2,
+   "delta_p95_us": 14.0
+  },
+  "verify_per_call/service": {
+   "main": {
+    "n": 30,
+    "warmup": 3,
+    "median_us": 0.1,
+    "p95_us": 0.1,
+    "mean_us": 0.1,
+    "min_us": 0.1,
+    "max_us": 0.1
+   },
+   "branch": {
+    "n": 30,
+    "warmup": 3,
+    "median_us": 13.0,
+    "p95_us": 13.5,
+    "mean_us": 13.1,
+    "min_us": 12.9,
+    "max_us": 13.6
+   },
+   "delta_median_us": 12.9,
+   "delta_p95_us": 13.4
+  },
+  "verify_roundtrip/partner": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 102.7,
+    "p95_us": 115.7,
+    "mean_us": 102.7,
+    "min_us": 75.1,
+    "max_us": 148.6
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 127.3,
+    "p95_us": 147.2,
+    "mean_us": 128.6,
+    "min_us": 95.9,
+    "max_us": 246.1
+   },
+   "delta_median_us": 24.6,
+   "delta_p95_us": 31.5
+  },
+  "verify_roundtrip/service": {
+   "main": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 102.8,
+    "p95_us": 118.2,
+    "mean_us": 103.1,
+    "min_us": 79.4,
+    "max_us": 176.0
+   },
+   "branch": {
+    "n": 1000,
+    "warmup": 50,
+    "median_us": 124.5,
+    "p95_us": 149.6,
+    "mean_us": 122.6,
+    "min_us": 78.1,
+    "max_us": 407.2
+   },
+   "delta_median_us": 21.7,
+   "delta_p95_us": 31.4
+  },
+  "verification_before_sql": {
+   "n": 1000,
+   "warmup": 50,
+   "median_us": 94.9,
+   "p95_us": 98.4,
+   "mean_us": 96.3,
+   "min_us": 0.0,
+   "max_us": 825.8,
+   "caller": "ceval-reviewer",
+   "shipped": false
+  },
+  "verification_shipped_same_harness": {
+   "n": 1000,
+   "warmup": 50,
+   "median_us": 13.7,
+   "p95_us": 15.0,
+   "mean_us": 13.8,
+   "min_us": 11.5,
+   "max_us": 18.2,
+   "caller": "ceval-reviewer",
+   "shipped": true
+  }
+ },
+ "calls_per_query": {
+  "list_engagements/partner": {
+   "db_queries": 3,
+   "current_person_calls": 79,
+   "verify_caller_calls": 82,
+   "current_person_per_query": 26.33
+  },
+  "get_engagement_burn/partner": {
+   "db_queries": 1,
+   "current_person_calls": 21,
+   "verify_caller_calls": 22,
+   "current_person_per_query": 21
+  },
+  "get_time_summary/partner": {
+   "db_queries": 3,
+   "current_person_calls": 11,
+   "verify_caller_calls": 14,
+   "current_person_per_query": 3.67
+  },
+  "get_financials/partner": {
+   "db_queries": 1,
+   "current_person_calls": 24,
+   "verify_caller_calls": 25,
+   "current_person_per_query": 24
+  },
+  "list_engagements/service": {
+   "db_queries": 3,
+   "current_person_calls": 74,
+   "verify_caller_calls": 77,
+   "current_person_per_query": 24.67
+  },
+  "get_engagement_burn/service": {
+   "db_queries": 1,
+   "current_person_calls": 20,
+   "verify_caller_calls": 21,
+   "current_person_per_query": 20
+  },
+  "get_time_summary/service": {
+   "db_queries": 3,
+   "current_person_calls": 10,
+   "verify_caller_calls": 13,
+   "current_person_per_query": 3.33
+  },
+  "get_financials/service": {
+   "db_queries": 1,
+   "current_person_calls": 23,
+   "verify_caller_calls": 24,
+   "current_person_per_query": 23
+  }
+ },
+ "aurora_formula": "Not measured: no AWS credentials, and Aurora and the Data API were out of scope. The branch makes the same 4 Data API calls per query as round 2 (begin, the caller statement, the query, commit), so its added cost per query on Aurora is the verification time: the caller statement's extra work plus the current_person() evaluations inside the query's policies. Against an unscoped single call, scoping costs 3 extra Data API round trips plus that verification time. No Data API latency figure was measured here."
+}
