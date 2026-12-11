@@ -3,7 +3,7 @@
 -- Applied by scripts/seed.py on every full seed, after db/access.sql and its rows and
 -- before db/rls.sql, whose policies call current_person(). After access.sql because
 -- db/schema.sql drops principal_map with CASCADE on every full seed, which takes the grant
--- on it with it, and a SQL function's string body is not dependency-tracked, so nothing
+-- on it with it, and a function's string body is not dependency-tracked, so nothing
 -- else would notice. Everything here is safe to run again.
 --
 -- The server sets the transaction-local setting app.caller_token to
@@ -58,60 +58,88 @@ grant select on public.principal_map to caller_verifier;
 -- because the signer refuses a kid or sub with anything outside [A-Za-z0-9_-]; the same
 -- alphabets are checked here, so a token minted elsewhere is held to them too.
 --
+-- Each alphabet check is a length bound plus "no character outside the class". That accepts
+-- exactly what an anchored ^[...]{m,n}$ would, without the cost of a bounded repetition, and
+-- both length() and the regex count characters, not bytes.
+--
 -- The expiry has to be in (now, now + 300 s]: a token is never accepted for more than five
--- minutes whatever minted it. The cast to bigint sits behind CASE so that a non-numeric
--- part is a missing row rather than an error, and the twelve-digit cap keeps it in range.
+-- minutes whatever minted it. The cast to bigint is a statement of its own after the
+-- digits-only and twelve-digit checks have returned, so a non-numeric part is a missing row
+-- rather than an error whatever order Postgres evaluates a condition in.
 --
 -- The tags are compared through their SHA-256 digests rather than directly. Text equality
 -- stops at the first differing byte; hashing both sides first takes away the caller's
 -- control over which byte that is.
+--
+-- plpgsql rather than sql: a SECURITY DEFINER sql function is never inlined, and Postgres 16
+-- plans its body again on every call, which made current_person() several times slower per
+-- call (docs/evidence/caller-token-timing.json has both figures). plpgsql keeps its plans for
+-- the session. Inside these bodies person_id and kind are also the output variables, so
+-- every column is qualified.
 create or replace function public.verify_caller(token text)
 returns table (person_id integer, kind text)
-language sql
+language plpgsql
 stable
 security definer
 set search_path = public, pg_temp
 as '
-select m.person_id, m.kind
-from (select string_to_array(token, ''.'') as p) t
-join caller_auth.caller_keys k
-  on k.kid = t.p[2]
- and k.not_before <= statement_timestamp()
- and (k.not_after is null or k.not_after > statement_timestamp())
-join public.principal_map m on m.sub = t.p[3]
-where cardinality(t.p) = 5
-  and t.p[1] = ''v1''
-  and t.p[2] ~ ''^[A-Za-z0-9_-]{1,32}$''
-  and t.p[3] ~ ''^[A-Za-z0-9_-]{1,128}$''
-  and t.p[5] ~ ''^[A-Za-z0-9_-]{43}$''
-  and case
-        when t.p[4] ~ ''^[0-9]{1,12}$''
-        then t.p[4]::bigint >  extract(epoch from statement_timestamp())
-         and t.p[4]::bigint <= extract(epoch from statement_timestamp()) + 300
-        else false
-      end
-  and caller_auth.digest(convert_to(t.p[5], ''UTF8''), ''sha256'')
-    = caller_auth.digest(
-        convert_to(
-          rtrim(translate(encode(
-            caller_auth.hmac(convert_to(array_to_string(t.p[1:4], ''.''), ''UTF8''), k.secret, ''sha256''),
-            ''base64''), ''+/'', ''-_''), ''=''),
-          ''UTF8''),
-        ''sha256'')
+declare
+    parts text[];
+    key_secret bytea;
+    now_s numeric;
+begin
+    parts := string_to_array(token, ''.'');
+    if cardinality(parts) is distinct from 5 then
+        return;
+    end if;
+    if parts[1] is distinct from ''v1''
+       or length(parts[2]) not between 1 and 32 or parts[2] ~ ''[^A-Za-z0-9_-]''
+       or length(parts[3]) not between 1 and 128 or parts[3] ~ ''[^A-Za-z0-9_-]''
+       or length(parts[5]) <> 43 or parts[5] ~ ''[^A-Za-z0-9_-]''
+       or length(parts[4]) not between 1 and 12 or parts[4] ~ ''[^0-9]'' then
+        return;
+    end if;
+    now_s := extract(epoch from statement_timestamp());
+    if parts[4]::bigint <= now_s or parts[4]::bigint > now_s + 300 then
+        return;
+    end if;
+    select k.secret into key_secret
+    from caller_auth.caller_keys k
+    where k.kid = parts[2]
+      and k.not_before <= statement_timestamp()
+      and (k.not_after is null or k.not_after > statement_timestamp());
+    if key_secret is null then
+        return;
+    end if;
+    if caller_auth.digest(convert_to(parts[5], ''UTF8''), ''sha256'')
+       is distinct from caller_auth.digest(
+           convert_to(
+             rtrim(translate(encode(
+               caller_auth.hmac(convert_to(array_to_string(parts[1:4], ''.''), ''UTF8''), key_secret, ''sha256''),
+               ''base64''), ''+/'', ''-_''), ''=''),
+             ''UTF8''),
+           ''sha256'') then
+        return;
+    end if;
+    return query select m.person_id, m.kind from public.principal_map m where m.sub = parts[3];
+end
 ';
 
 -- What every policy and both definer functions call, as `(select current_person())` so the
 -- planner runs it once per policy as an InitPlan rather than once per row. Null when the
 -- setting is unset, empty or anything that does not verify, and every comparison against
--- null is false, so no caller sees no rows.
+-- null is false, so no caller sees no rows. principal_map's key is sub, so the sub-select
+-- has at most one row.
 create or replace function public.current_person()
 returns integer
-language sql
+language plpgsql
 stable
 security definer
 set search_path = public, pg_temp
 as '
-select v.person_id from public.verify_caller(current_setting(''app.caller_token'', true)) v
+begin
+    return (select v.person_id from public.verify_caller(current_setting(''app.caller_token'', true)) v);
+end
 ';
 
 alter function public.verify_caller(text) owner to caller_verifier;
