@@ -9,8 +9,10 @@ checks the tag with pgcrypto against a key the read role cannot reach. A leaked
 The shape is dotted text rather than a JWT so that a single-quoted SQL body can take it
 apart with ``string_to_array``: no JSON in the hot path, no extension beyond pgcrypto. That
 only works if a dot can never appear inside a part, which is why ``kid`` and ``sub`` are
-refused here unless they are drawn from ``[A-Za-z0-9_-]``. Cognito subs are UUIDs and every
-principal name in principal_map already fits.
+refused here unless they are drawn from ``[A-Za-z0-9_-]``. Every principal name in
+principal_map fits, and so do the subs Cognito issues today; Cognito does not promise a format,
+so a sub outside that alphabet is refused here and its caller reads nothing rather than
+somebody else's rows.
 
 The tag is HMAC-SHA256 over the ASCII bytes of ``v1.<kid>.<sub>.<exp>``, base64url without
 padding, so always 43 characters. ``exp`` is Unix seconds. Postgres refuses anything already
