@@ -46,8 +46,13 @@ def test_every_measurement_for_both_arms_and_callers(evidence: dict) -> None:
             assert entry["median_us"] >= 0 and entry["p95_us"] >= entry["median_us"], (key, arm)
             if key.startswith("tools/"):
                 assert entry["n"] >= 200, (key, arm, entry["n"])
-            elif "per_call" not in key:
+            elif key.startswith("verify_per_call/"):
+                # Each sample is the mean of a 20,000-call series; the 1,000-run per-call
+                # figure is verification_shipped_same_harness (AC-15 as amended).
+                assert entry["n"] >= 30 and entry["warmup"] >= 1, (key, arm, entry)
+            else:
                 assert entry["n"] >= 1000, (key, arm, entry["n"])
+    assert "20000" in evidence["method"]["verify_per_call"]
 
 
 def test_calls_per_query_counted(evidence: dict) -> None:

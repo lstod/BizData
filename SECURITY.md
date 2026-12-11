@@ -249,7 +249,7 @@ brackets, in microseconds unless marked.
 
 | What | Caller | main | this change | added |
 |---|---|---|---|---|
-| One verification, server-side, per call | partner | 0.1 (0.1) | 13.3 (14.1) | +13.2 |
+| One verification, server-side, per call (30 samples per arm, each the mean of 20,000 calls) | partner | 0.1 (0.1) | 13.3 (14.1) | +13.2 |
 | | service | 0.1 (0.1) | 13.0 (13.5) | +12.9 |
 | Caller statement (one round trip) | partner | 184 (231) | 204 (251) | +20 |
 | | service | 178 (213) | 200 (244) | +22 |
@@ -267,8 +267,16 @@ per row, it would add about half a second.
 The functions are PL/pgSQL. The first build used plain SQL functions. A `SECURITY DEFINER` SQL
 function is never inlined, and Postgres 16 plans its body again on every call. In the same
 rolled-back test, with 1,000 timed calls each, the SQL version cost 94.9 µs per call (p95 98.4)
-and the shipped PL/pgSQL version 13.7 µs (p95 15.0). PL/pgSQL keeps its plans for the session.
-The figures are from warm connections. A new connection pays once to compile the functions.
+and the shipped PL/pgSQL version 13.7 µs (p95 15.0), after 50 warm-up calls. That 13.7 µs is the
+per-call figure from 1,000 timed calls. It agrees with the 30 interleaved samples in the table.
+PL/pgSQL keeps its plans for the session. The figures are from warm connections. A new
+connection pays once to compile the functions.
+
+Each per-call sample is the time with the function minus the time without it, divided by the
+number of rows. A negative difference is recorded as 0, and the raw samples were not kept. The
+SQL version's minimum of 0.0 is one such sample out of 1,000. Its maximum, 825.8 µs, is also a
+single sample. Recording a negative as 0 keeps it the smallest value, so the median and p95
+are unaffected.
 
 Per tool, the cost is the per-call figure times the number of `current_person()` calls each tool
 makes. Those counts are recorded with the timings and are the same on two seeds of different
@@ -608,6 +616,15 @@ That is the threat model's out-of-scope line, repeated here because it is the re
 matters most. `principal_map` is still readable by the read role with no caller, because the
 caller statement needs it, so the list of subjects and person ids is not secret from that role.
 Knowing a subject no longer helps, because it does not let anyone sign for one.
+
+**Scoped queries cannot run in parallel.** `verify_caller()` and `current_person()` are left
+at Postgres's default, `PARALLEL UNSAFE`. Every policy, view and definer function calls them, so
+every query that touches a scoped table is planned serially. At fixture size that costs nothing
+measurable: the 40,000-row time-entry query above is no slower than on `main`. At production row
+counts it could cost more than the 13 µs a verification takes. The likely fix is `PARALLEL
+RESTRICTED`, because InitPlans run in the leader process. It was not made here because every
+timing and parity figure above was taken with the functions as they are, and a change would ship
+plans nobody had timed. Making it means timing again, main against branch, on a quiet machine.
 
 **A holder of the server's Lambda role can replay tokens it sees.** The server receives the
 forwarded token on every request. Whoever holds its role, or can read its memory, can replay a
