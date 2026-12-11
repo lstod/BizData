@@ -3,8 +3,13 @@
 The suite runs against the local Postgres on 5433, seeded once per session with seed 42 as
 the owner, and reads the way the server reads: as ``mcp_readonly`` through the read DSN, with
 the caller bound through ``BIZDATA_DEV_PRINCIPAL``. The owner connection is for the things
-only the owner can see whole: the access rows the assertions are measured against, and the
-catalog.
+only the owner can see whole: the access rows the assertions are measured against, the
+catalog, and the caller keys the token tests add and take away again.
+
+Raw SQL gets its caller the way server/db.py gives one: ``app.caller_token`` set
+transaction-locally to a token signed with the local dev key, which the local seed installs.
+The bare person-id setting the policies used to read is written only by test_caller_token.py,
+which proves it is ignored.
 
 Tools run through ``Client(mcp)`` in memory, as scripts/check_tools.py drives them, with
 ``asyncio.run`` inside an ordinary test function rather than an async plugin. Each test
@@ -18,6 +23,9 @@ people who no longer lead anything.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import logging
 import os
 import sys
@@ -37,16 +45,18 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 # would also point the backend at Aurora. Neither belongs in a local test run.
 for _name in ("BIZDATA_AUTH", "BIZDATA_DB_BACKEND", "BIZDATA_DEV_PRINCIPAL"):
     os.environ.pop(_name, None)
-# libpq reads PGOPTIONS on every connect, so an exported `-c app.person_id=...` would hand every
-# mcp_readonly session a caller and the no-caller tests would pass against the wrong thing.
+# libpq reads PGOPTIONS on every connect, so an exported `-c app.caller_token=...` would hand
+# every mcp_readonly session a caller and the no-caller tests would pass against the wrong thing.
 os.environ.pop("PGOPTIONS", None)
 
 import psycopg  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from check_tools import anchors_for, reseed  # noqa: E402
-from server import caller, db, toollog  # noqa: E402
+from server import caller, db, signer, toollog  # noqa: E402
 from server.app import mcp  # noqa: E402
+from server.tools import READ_TOOLS  # noqa: E402
+from server.tools.get_time_summary import GROUPINGS  # noqa: E402
 
 SEED = 42
 PERIOD = "2026-08"
@@ -123,13 +133,80 @@ def ro_conn(seeded: int) -> Iterator[psycopg.Connection]:
         yield conn
 
 
+# Held here so that a test which patches the server's signer to prove it is never called can
+# still mint the token an authorizer would have forwarded.
+_mint = signer.mint
+
+
+def dev_signed(sub: str, **kwargs: Any) -> str:
+    """A token for ``sub`` signed with the local dev key, as the server signs one with auth
+    off. Minted directly rather than through ``signer.dev_token`` so that a test with auth on
+    can still stand in for the authorizer."""
+    return _mint(sub, key=signer.DEV_KEY, kid=signer.DEV_KID, **kwargs)
+
+
+def sign(body: str, key: bytes = signer.DEV_KEY) -> str:
+    """``body`` with an HMAC-SHA256 tag appended, whatever the body says. For tokens the
+    signer would refuse to mint but whose tag is nonetheless right."""
+    tag = hmac.new(key, body.encode("ascii"), hashlib.sha256).digest()
+    return f"{body}.{base64.urlsafe_b64encode(tag).rstrip(b'=').decode('ascii')}"
+
+
+def token_for(conn: psycopg.Connection, who: int | str | None) -> str:
+    """The token ``as_caller`` sets: '' for no caller, a dev-signed token for a sub, or for a
+    person id the sub principal_map gives it. principal_map is unscoped, so the read role
+    can look it up on its own connection."""
+    if who is None:
+        return ""
+    if isinstance(who, str):
+        return dev_signed(who)
+    sub = scalar(conn, "select sub from principal_map where person_id = %s", (who,))
+    assert sub is not None, f"no principal for person {who}"
+    return dev_signed(sub)
+
+
 @contextmanager
-def as_caller(conn: psycopg.Connection, person_id: int | None) -> Iterator[psycopg.Connection]:
-    """One transaction with ``app.person_id`` set the way server/db.py sets it."""
+def as_caller(conn: psycopg.Connection, who: int | str | None) -> Iterator[psycopg.Connection]:
+    """One transaction with ``app.caller_token`` set the way server/db.py sets it, for a
+    person id, a sub, or no one."""
     with conn.transaction():
-        value = "" if person_id is None else str(person_id)
-        conn.execute("select set_config('app.person_id', %s, true)", (value,))
+        conn.execute("select set_config('app.caller_token', %s, true)", (token_for(conn, who),))
         yield conn
+
+
+@contextmanager
+def with_token(conn: psycopg.Connection, token: str) -> Iterator[psycopg.Connection]:
+    """One transaction with ``app.caller_token`` set to exactly ``token``."""
+    with conn.transaction():
+        conn.execute("select set_config('app.caller_token', %s, true)", (token,))
+        yield conn
+
+
+@contextmanager
+def caller_key(
+    owner: psycopg.Connection, kid: str, secret: bytes, *, not_before: str = "-infinity",
+    not_after: str | None = None,
+) -> Iterator[bytes]:
+    """A caller key inserted as the owner for one test and deleted after, pass or fail.
+
+    The bounds are SQL timestamptz expressions, so ``now() - interval '1 minute'`` works."""
+    owner.execute(
+        f"insert into caller_auth.caller_keys (kid, secret, not_before, not_after) "
+        f"values (%s, %s, {_ts(not_before)}, {_ts(not_after)})",
+        (kid, secret),
+    )
+    try:
+        yield secret
+    finally:
+        owner.execute("delete from caller_auth.caller_keys where kid = %s", (kid,))
+
+
+def _ts(expression: str | None) -> str:
+    if expression is None:
+        return "null"
+    if expression in ("-infinity", "infinity"):
+        return f"'{expression}'::timestamptz"
+    return expression
 
 
 def scalar(conn: psycopg.Connection, sql: str, params: Any = None) -> Any:
@@ -262,3 +339,88 @@ def last_line(tool: str) -> dict[str, Any]:
     lines = [line for line in toollog.recent() if line.get("tool") == tool]
     assert lines, f"no tool-call log line for {tool}"
     return lines[-1]
+
+
+# ---------------------------------------------------------------------------- no caller
+
+# Fields that echo the request or label the answer rather than measure anything. Every
+# other field in an empty response has to be an empty list, a zero, false or null.
+LABELS = {
+    "run_id", "scoring_model_version", "as_of_date", "as_of", "period_start", "period_end",
+    "group_by", "engagement_ids",
+}
+
+# The single-engagement tools answer a scoped-out engagement the way they answer one that
+# was not live in the period: a not-found tool error carrying no figures.
+NOT_FOUND = {
+    "get_engagement_burn": "No burn for engagement",
+    "get_financials": "No financials for engagement",
+}
+
+
+def figures(value: Any, path: str = "") -> list[str]:
+    """Every place in a response that carries something other than nothing."""
+    if isinstance(value, dict):
+        found: list[str] = []
+        for key, item in value.items():
+            if key not in LABELS:
+                found += figures(item, f"{path}.{key}" if path else key)
+        return found
+    if isinstance(value, list):
+        return [f"{path}: {len(value)} item(s)"] if value else []
+    if value is None or value is False:
+        return []
+    if isinstance(value, bool):
+        return [f"{path}: true"]
+    if isinstance(value, (int, float)):
+        return [] if value == 0 else [f"{path}: {value}"]
+    return [f"{path}: {value!r}"]
+
+
+def read_calls(engagement_id: int) -> list[tuple[str, dict[str, Any]]]:
+    """Every read tool with valid arguments, every grouping and both portfolio modes."""
+    window = {"period_start": PERIOD_START, "period_end": AS_OF}
+    return [
+        ("list_engagements", {"as_of_date": AS_OF, "limit": 100}),
+        ("list_engagements", {"as_of_date": AS_OF, "status": "active", "include_portfolio": True}),
+        *[("get_time_summary", {**window, "group_by": mode}) for mode in GROUPINGS],
+        ("get_time_summary", {**window, "engagement_ids": [engagement_id]}),
+        ("get_engagement_burn", {"engagement_id": engagement_id, "as_of_date": AS_OF}),
+        ("get_financials", {"engagement_id": engagement_id, "period": PERIOD}),
+    ]
+
+
+@pytest.fixture
+def engagement_id(anchors) -> int:
+    """An engagement live in the period, which every read tool answers for as the firm."""
+    return sorted(anchors["active_engagement_ids"])[0]
+
+
+def assert_nothing_back(tools: Tools, principal: str | None, engagement_id: int) -> None:
+    """Every read tool answers ``principal`` with the empty shape, after answering
+    bizdata-checks with figures for the same arguments (the control). Read through
+    whatever environment the test has set, PGOPTIONS included."""
+    calls = read_calls(engagement_id)
+    assert {name for name, _ in calls} == {t.__name__ for t in READ_TOOLS}, "a read tool is not covered"
+
+    control = tools.run(CHECKS, calls)
+    for (name, arguments), result in zip(calls, control):
+        body = payload(result)
+        assert figures(body), f"control {name}({arguments}) as {CHECKS} came back empty"
+
+    results = tools.run(principal, calls)
+    for (name, arguments), result in zip(calls, results):
+        if name in NOT_FOUND:
+            assert result.is_error, f"{name} answered for {principal!r}"
+            assert result.structured_content is None
+            assert f"Error executing tool {name}: {NOT_FOUND[name]} {engagement_id}" in error_text(result)
+            continue
+
+        body = payload(result)
+        assert figures(body) == [], f"{name}({arguments}) as {principal!r}"
+        assert body["total_count"] == 0 and body["returned_count"] == 0
+        if name == "list_engagements":
+            assert body["engagements"] == [] and body["next_cursor"] is None
+        if name == "get_time_summary":
+            assert body["rows"] == [] and body["truncated"] is False
+            assert body["data_completeness"]["weeks"] == []

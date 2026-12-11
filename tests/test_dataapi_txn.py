@@ -4,9 +4,12 @@ No AWS credentials exist here, so this is the fake ``rds-data`` client the Auror
 be tested against: it records every call, answers the caller statement from a small
 principal map, and answers everything else from whatever the test says. Needs no database.
 
-What it proves is the order and the transaction id. What it cannot prove is that Aurora
-shares a session inside a transaction the way the Data API documents; that is recorded in
-the handoff as untested.
+What it proves is the order and the transaction id, and, since round 3, that the one
+parameter the caller statement binds is the signed token (AC-8): the fake reads the subject
+out of the token the way a reader of the wire would, and does not verify it, because
+verification is Postgres's job and test_caller_token.py's. What it cannot prove is that
+Aurora shares a session inside a transaction the way the Data API documents; that is
+recorded in the handoff as untested.
 """
 
 from __future__ import annotations
@@ -17,8 +20,8 @@ from typing import Any, Callable
 
 import pytest
 
-from conftest import AS_OF, CHECKS, CHECKS_ID, payload
-from server import caller, db
+from conftest import AS_OF, CHECKS, CHECKS_ID, payload, sign
+from server import caller, db, signer
 from server.dataapi import DataApiError
 
 PRINCIPALS = {CHECKS: (str(CHECKS_ID), "service"), "person-1": ("1", "person")}
@@ -81,7 +84,8 @@ class FakeRdsData:
             raise RuntimeError("ERROR: relation \"nowhere\" does not exist")
         if sql == db.CALLER_SQL:
             params = {p["name"]: p["value"] for p in kwargs.get("parameters", [])}
-            sub = params.get("caller_sub", {}).get("stringValue")
+            parts = (params.get("caller_token", {}).get("stringValue") or "").split(".")
+            sub = parts[2] if len(parts) == 5 else None
             person_id, kind = PRINCIPALS.get(sub, ("", None))
             return response([{"person_id": person_id, "kind": kind, "privileged": self.privileged}])
         return response(self.answer(sql))
@@ -128,23 +132,31 @@ def test_set_config_then_query_in_one_transaction(aws):
     assert set_caller["transactionId"] == query["transactionId"] == commit["transactionId"] == "tx-1"
 
     assert set_caller["sql"] == db.CALLER_SQL
-    assert "set_config('app.person_id'" in set_caller["sql"] and ", true)" in set_caller["sql"]
-    assert set_caller["parameters"] == [{"name": "caller_sub", "value": {"stringValue": CHECKS}}]
+    assert "set_config('app.caller_token', :caller_token::text, true)" in set_caller["sql"]
     assert query["sql"] == QUERY
+
+    # One parameter, the dev-signed token for the dev principal: its body names the
+    # principal and its tag is the dev key's HMAC of that body.
+    [param] = set_caller["parameters"]
+    assert param["name"] == "caller_token"
+    token = param["value"]["stringValue"]
+    body = token.rsplit(".", 1)[0]
+    assert body.startswith(f"v1.{signer.DEV_KID}.{CHECKS}.")
+    assert token == sign(body)
 
     assert who == {"caller_person_id": CHECKS_ID, "caller_kind": "service"}
 
 
 def test_no_caller_still_sets_the_empty_caller(aws, monkeypatch):
-    """AC-12: with no caller the set_config statement still runs first, with a null sub,
-    so the query never runs on whatever the pooled session held."""
+    """AC-12, round 3 AC-8: with no caller the set_config statement still runs first, with
+    the empty token, so the query never runs on whatever the pooled session held."""
     monkeypatch.delenv(caller.DEV_PRINCIPAL_ENV)
     fake = FakeRdsData()
     backend = aws(fake)
 
     backend.query(QUERY, {"engagement_id": 7})
     assert fake.operations == ["begin_transaction", "execute_statement", "execute_statement", "commit_transaction"]
-    assert fake.calls[1][1]["parameters"] == [{"name": "caller_sub", "value": {"isNull": True}}]
+    assert fake.calls[1][1]["parameters"] == [{"name": "caller_token", "value": {"stringValue": ""}}]
 
 
 def test_query_error_rolls_back(aws):
