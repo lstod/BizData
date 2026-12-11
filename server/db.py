@@ -18,14 +18,17 @@ A ``:name`` pattern applied to this repository's SQL eats the second half of eve
 scanner below skips casts, line comments, block comments, quoted literals and quoted
 identifiers, which is the whole grammar these files use.
 
-**Scoping.** Every query runs in a transaction of its own that first sets ``app.person_id``
-with ``set_config(..., true)`` and only then runs the tool's SQL; the row-level security
-policies in db/rls.sql read that setting and see nothing when it is empty. Transaction-local
-because the Data API gives each call its own session, so a session-level setting would not
-reach the next call, and because a setting that outlived its transaction is the next
-caller's scope. The subject is resolved to a person inside the same statement, through
-``principal_map``, so an unknown subject fails closed in SQL rather than in a Python lookup
-that could go stale across a reseed.
+**Scoping.** Every query runs in a transaction of its own that first sets
+``app.caller_token`` with ``set_config(..., true)`` and only then runs the tool's SQL. The
+row-level security policies in db/rls.sql call ``current_person()``, which verifies that
+token's signature and expiry inside Postgres (db/caller.sql) and sees nothing when it is
+empty or does not verify. The server says who the caller is only in a form the database can
+check: a session holding the read role's password can set any setting, but cannot sign a
+token. Transaction-local because the Data API gives each call its own session, so a
+session-level setting would not reach the next call, and because a setting that outlived its
+transaction is the next caller's scope. The subject is resolved to a person inside the same
+statement, through ``principal_map``, so an unknown subject fails closed in SQL rather than
+in a Python lookup that could go stale across a reseed.
 """
 
 from __future__ import annotations
@@ -52,20 +55,24 @@ DEFAULT_DSN = "postgresql://bizdata:bizdata@localhost:5433/bizdata"
 # put the server back on the superuser without anything saying so.
 READ_DSN = "postgresql://mcp_readonly:mcp_readonly@localhost:5433/bizdata"
 
-# Step 1 of every query. Returns the resolved person id as text ('' when the subject is
-# absent or unknown) and that person's kind. The setting is established even with no
-# subject, as the empty string, so no query ever runs on whatever a pooled or reused session
-# happened to hold.
+# Step 1 of every query. Sets the token and returns the person id it verifies to as text
+# ('' when there is no token or it does not verify) and that person's kind. The setting is
+# established even with no token, as the empty string, so no query ever runs on whatever a
+# pooled or reused session happened to hold.
+#
+# verify_caller() is handed the value set_config returned rather than reading the setting
+# itself. Expressions in one target list have no guaranteed order, so a sibling that read
+# the setting could see it before it was set; an argument cannot be evaluated before the
+# value it is computed from.
 #
 # It also says whether the session's role skips row-level security. That rides along here
 # rather than in a check of its own because on the Data API a check of its own is a fifth
 # HTTPS call per query, and there is no connection to check once and remember.
 CALLER_SQL = (
-    "select set_config('app.person_id', "
-    "coalesce((select person_id::text from principal_map where sub = :caller_sub::text), ''), true) "
-    "as person_id, "
-    "(select kind from principal_map where sub = :caller_sub::text) as kind, "
-    "(select rolsuper or rolbypassrls from pg_roles where rolname = current_user) as privileged"
+    "select coalesce(v.person_id::text, '') as person_id, v.kind, "
+    "(select rolsuper or rolbypassrls from pg_roles where rolname = current_user) as privileged "
+    "from (select set_config('app.caller_token', :caller_token::text, true) as token) s "
+    "left join lateral verify_caller(s.token) v on true"
 )
 
 PRIVILEGED_REFUSAL = (
@@ -222,6 +229,11 @@ class Backend(Protocol):
     def resolve(self) -> tuple[int | None, str | None]: ...
 
 
+def _caller_params() -> dict[str, str]:
+    """CALLER_SQL's one parameter: this call's token, or '' for no caller."""
+    return {"caller_token": caller.current_token() or ""}
+
+
 def _resolved(row: dict[str, Any] | None) -> tuple[int | None, str | None]:
     """Step 1's row as (person_id, kind), recorded for the logs before anything else runs.
 
@@ -274,7 +286,7 @@ class LocalBackend:
         text, values = (to_pyformat(sql), params) if params else (sql, None)
 
         with self._transaction() as cur:
-            cur.execute(to_pyformat(CALLER_SQL), {"caller_sub": caller.current_sub()})
+            cur.execute(to_pyformat(CALLER_SQL), _caller_params())
             _resolved(cur.fetchone())
             cur.execute(text, values)
             return list(cur.fetchall())
@@ -282,7 +294,7 @@ class LocalBackend:
     def resolve(self) -> tuple[int | None, str | None]:
         """Resolve the current caller in a transaction with nothing else in it."""
         with self._transaction() as cur:
-            cur.execute(to_pyformat(CALLER_SQL), {"caller_sub": caller.current_sub()})
+            cur.execute(to_pyformat(CALLER_SQL), _caller_params())
             return _resolved(cur.fetchone())
 
     def _refuse_privileged(self, conn: Any) -> None:
@@ -374,7 +386,7 @@ class AwsBackend:
             return _resolved(self._caller_row(transaction_id))
 
     def _caller_row(self, transaction_id: str) -> dict[str, Any] | None:
-        rows = self.api.execute_in(transaction_id, CALLER_SQL, {"caller_sub": caller.current_sub()})
+        rows = self.api.execute_in(transaction_id, CALLER_SQL, _caller_params())
         return rows[0] if rows else None
 
     @contextmanager

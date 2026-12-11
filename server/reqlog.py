@@ -28,6 +28,12 @@ database had resolved it. The middleware creates the holder for the request and 
 fills it in during whatever tool call the request carried (see server/caller.py), so a
 request that never reached a query, a 401 for instance, logs both as null. The sub itself is
 never logged, for the same reason the token is not.
+
+One header is read for a reason other than logging. With auth on, the API Gateway authorizer
+forwards the database's caller token in ``x-bizdata-caller-token``, and this is the one place
+that sees every request's headers before the app does, so it hands the value to
+server/caller.py's own context variable for the request. It never goes into the holder the
+line below is built from, and it is never logged, not even as presence.
 """
 
 from __future__ import annotations
@@ -83,7 +89,10 @@ class RequestLogMiddleware:
                 status["code"] = message["status"]
             await send(message)
 
-        with caller.request_scope() as who:
+        with (
+            caller.forwarded_token_scope(_header(headers, caller.FORWARDED_TOKEN_HEADER)),
+            caller.request_scope() as who,
+        ):
             try:
                 await self.app(scope, receive, send_wrapper)
             finally:
